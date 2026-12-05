@@ -2287,8 +2287,15 @@ class WhaleListener(
                 g_mood = int(g_state.get("mood", 75))
                 g_reason = str(g_state.get("lastReason", "在群里看大家聊天"))
                 g_mem_sec = self._recall_group_memories(g_state, cleaned_text)
+                g_impressions = g_state.get("member_impressions")
             familiar_sec = self._recall_readonly_private_familiarity(sender_id, sender_name, launcher_id)
             member_names = df.get_cached_group_member_names(launcher_id)
+            lookalike_notice = df.build_speaker_lookalike_notice(
+                sender_id,
+                sender_name,
+                df.get_cached_group_member_map(launcher_id),
+                group_impressions=g_impressions,
+            )
             roster_line = (
                 f"- **本群成员真实昵称名单**：{'、'.join(member_names)}"
                 if member_names
@@ -2326,6 +2333,7 @@ class WhaleListener(
             turn_ctx_parts.extend(
                 [
                     name_rule_line,
+                    *( [lookalike_notice] if lookalike_notice else [] ),
                     familiar_sec.strip(),
                     f"- **群里刚刚聊的上下文（帮助你理解大家在讨论什么）**：\n{grp_ctx_block}",
                 ]

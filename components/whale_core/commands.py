@@ -57,6 +57,7 @@ __all__ = [
     "SMS_OR_PHONE_RE",
     "STRIP_TRIGGER_RE",
     "WOKEN_MUTE_RE",
+    "_strip_urls_emails_and_paths_for_wake",
 ]
 
 
@@ -92,6 +93,39 @@ IGNORE_PREFIXES = (
     "[链接]",
 )
 SMS_OR_PHONE_RE = re.compile(r"^\d{4,11}$")
+_WAKE_URL_RE = re.compile(r"https?://\S+", re.IGNORECASE)
+_WAKE_EMAIL_RE = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+(?:\.[A-Za-z]{2,})?")
+_WAKE_DOMAIN_RE = re.compile(
+    r"(?<![A-Za-z0-9_@])(?:www\.\S+|(?:[A-Za-z0-9-]+\.)+(?:com|cn|org|net|io|dev|app|ai|gg|tv|me|co|edu|gov|xyz|top|cc|uk|jp|de|fr|hk|tw)(?:/\S*)?)",
+    re.IGNORECASE,
+)
+_WAKE_WIN_PATH_RE = re.compile(r"(?<![A-Za-z0-9_])[A-Za-z]:\\[^\s]+")
+_WAKE_UNIX_PATH_RE = re.compile(
+    r"(?<![A-Za-z0-9_])(?:~|\.{1,2})?/[A-Za-z0-9._/\-]+|(?<![A-Za-z0-9_])(?:[A-Za-z0-9_.-]+/)+[A-Za-z0-9_.-]+"
+)
+_WAKE_FILENAME_RE = re.compile(
+    r"(?<![A-Za-z0-9_])[A-Za-z0-9_-]+\.(?:py|js|ts|tsx|jsx|go|rs|java|c|cpp|h|hpp|json|yaml|yml|toml|ini|cfg|conf|md|txt|log|sh|bat|ps1|exe|dll|zip|tar|gz|png|jpg|jpeg|gif|webp|pdf|docx|xlsx|pptx)\b",
+    re.IGNORECASE,
+)
+
+
+def _strip_urls_emails_and_paths_for_wake(text: str) -> str:
+    """Masks URLs, bare domains, email addresses, and file paths before text-based wake matching
+    so messages like `github.com/suink/free`, `alice@free.com`, or `free.py` never falsely wake
+    the bot in group chats (Diana #1708).
+    """
+    s = (text or "").strip()
+    if not s:
+        return ""
+    s = _WAKE_URL_RE.sub(" ", s)
+    s = _WAKE_EMAIL_RE.sub(" ", s)
+    s = _WAKE_DOMAIN_RE.sub(" ", s)
+    s = _WAKE_WIN_PATH_RE.sub(" ", s)
+    s = _WAKE_UNIX_PATH_RE.sub(" ", s)
+    s = _WAKE_FILENAME_RE.sub(" ", s)
+    return re.sub(r"\s+", " ", s).strip()
+
+
 STRIP_TRIGGER_RE = re.compile(r"^(?:@[^\s\u2005]+[\s\u2005]*)*(?:ai|AI|大肥鱼|鲸鱼娘|小鲸鱼|鲸鱼人设)?[,，:：\s]*")
 GROUP_WAKE_RE = re.compile(r"(?:^(?:大肥鱼|鲸鱼娘|小鲸鱼|鲸鱼人设)(?:[,，:：\s]|$))|(?:(?:大肥鱼|鲸鱼娘|小鲸鱼|鲸鱼人设)[,，:：？\?\!\s]*$)")
 GROUP_MUTE_EXPLICIT_RE = re.compile(
@@ -567,17 +601,28 @@ class CommandMixin:
                     return True
                 has_other_at = True
         s_no_at = re.sub(r"^(?:@[^\s\u2005]+[\s\u2005]*)+", "", s).strip()
+        s_safe = _strip_urls_emails_and_paths_for_wake(s)
+        s_no_at_safe = _strip_urls_emails_and_paths_for_wake(s_no_at)
         if has_other_at:
-            return bool(re.match(r"^(?:大肥鱼|鲸鱼娘|小鲸鱼|鲸鱼人设)(?:[,，:：\s]|$)", s_no_at))
-        if GROUP_WAKE_RE.match(s) or GROUP_WAKE_RE.match(s_no_at):
+            return bool(re.match(r"^(?:大肥鱼|鲸鱼娘|小鲸鱼|鲸鱼人设)(?:[,，:：\s]|$)", s_no_at_safe))
+        if GROUP_WAKE_RE.match(s_safe) or GROUP_WAKE_RE.match(s_no_at_safe):
             return True
         for bn in bot_names:
             if len(bn) >= 2 and not bn.startswith("wxid_"):
                 esc_bn = re.escape(bn)
-                if re.match(
-                    rf"(?:^(?:{esc_bn})(?:[,，:：\s]|$))|(?:(?:{esc_bn})[,，:：？\?\!\s]*$)",
-                    s_no_at,
-                    re.IGNORECASE,
+                is_ascii_bn = bn.isascii() and any(ch.isalnum() for ch in bn)
+                lead_pat = (
+                    rf"^(?:{esc_bn})(?![A-Za-z0-9_])(?:[,，:：\s]|$)"
+                    if is_ascii_bn
+                    else rf"^(?:{esc_bn})(?:[,，:：\s]|$)"
+                )
+                tail_pat = (
+                    rf"(?<![A-Za-z0-9_])(?:{esc_bn})[,，:：？\?\!\s]*$"
+                    if is_ascii_bn
+                    else rf"(?:{esc_bn})[,，:：？\?\!\s]*$"
+                )
+                if re.match(lead_pat, s_no_at_safe, re.IGNORECASE) or (
+                    re.match(tail_pat, s_no_at_safe, re.IGNORECASE)
                 ):
                     return True
         return False
@@ -614,8 +659,8 @@ class CommandMixin:
                             return True
             except Exception:
                 pass
-        s = (raw_text or "").strip()
-        for m_name in re.findall(r"@([^\s\u2005,，:：]+)", s):
+        s_safe = _strip_urls_emails_and_paths_for_wake(raw_text)
+        for m_name in re.findall(r"(?<![A-Za-z0-9._%+-])@([^\s\u2005,，:：]+)", s_safe):
             if m_name.lower() in bot_names or any(w in m_name for w in ("大肥鱼", "鲸鱼娘", "小鲸鱼", "鲸鱼人设", "肥鱼")):
                 return True
         return False
@@ -627,6 +672,7 @@ class CommandMixin:
             return True
         s = (raw_text or "").strip()
         s_no_at = re.sub(r"^(?:@[^\s\u2005]+[\s\u2005]*)+", "", s).strip()
+        s_no_at_safe = _strip_urls_emails_and_paths_for_wake(s_no_at)
         bot_names = tuple(
             str(n).strip()
             for n in (*df.get_dynamic_bot_names(), "大肥鱼", "鲸鱼娘", "小鲸鱼", "鲸鱼人设")
@@ -636,7 +682,13 @@ class CommandMixin:
             if len(bn) < 2:
                 continue
             esc_bn = re.escape(bn)
-            if re.match(rf"^(?:{esc_bn})(?:[,，:：\s]|$)", s_no_at, re.IGNORECASE):
+            is_ascii_bn = bn.isascii() and any(ch.isalnum() for ch in bn)
+            pat = (
+                rf"^(?:{esc_bn})(?![A-Za-z0-9_])(?:[,，:：？\?!！\s]|$)"
+                if is_ascii_bn
+                else rf"^(?:{esc_bn})(?:[,，:：？\?!！\s]|$)"
+            )
+            if re.match(pat, s_no_at_safe, re.IGNORECASE):
                 return True
         return False
 

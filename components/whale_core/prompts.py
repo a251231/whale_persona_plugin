@@ -12,6 +12,7 @@ import logging
 import random
 import re
 import time
+import unicodedata
 from collections import deque
 from datetime import datetime
 from typing import Any
@@ -67,6 +68,7 @@ __all__ = [
     "TaggedGroupLine",
     "append_group_context_line",
     "build_anti_repetition_instruction",
+    "build_speaker_lookalike_notice",
     "build_tail_precheck_line",
     "build_time_gap_notice",
     "build_unfetched_media_notice",
@@ -83,6 +85,7 @@ __all__ = [
     "generate_moment_comment",
     "generate_moment_reply_comment",
     "is_repeatable_plain_text",
+    "normalize_lookalike_nickname",
     "record_group_message_for_interject",
     "sanitize_moment_text",
 ]
@@ -1320,6 +1323,73 @@ def build_time_gap_notice(last_ts: float | None, now_ts: float | None = None) ->
     return f"（迟到/间隔提醒：距离你们上一句对话已经过去了 {gap_str}，请按当前最新时间自然衔接，不要当成上一秒刚说的话硬接）"
 
 
+_LOOKALIKE_NOISE_RE = re.compile(r"[\s\u200b-\u200f\ufeff_\-.·•~～`'\"“”‘’]+")
+_LOOKALIKE_GENERIC_NAMES = frozenset({"群友", "朋友", "这位群友", "好友", "群成员"})
+
+
+def normalize_lookalike_nickname(name: str) -> str:
+    """Normalizes a group nickname via NFKC (fullwidth -> halfwidth), casefold, and whitespace/punctuation
+    stripping so lookalike nicknames like `Alice`, `aLiCe`, and `Ａｌｉｃｅ` collapse to the same key
+    (Diana #1779).
+    """
+    s = unicodedata.normalize("NFKC", str(name or "")).strip()
+    if not s or s in _LOOKALIKE_GENERIC_NAMES or s.lower().startswith("wxid_"):
+        return ""
+    s = _LOOKALIKE_NOISE_RE.sub("", s).casefold()
+    return s
+
+
+def build_speaker_lookalike_notice(
+    sender_id: str,
+    sender_name: str,
+    member_map: dict[str, str] | None,
+    *,
+    group_impressions: dict[str, Any] | None = None,
+) -> str:
+    """Returns a compact `【同名提醒】` line for `<turn-context>` when another distinct group account
+    shares an identical or lookalike nickname (case/fullwidth/whitespace variant) with the current
+    speaker, preventing cross-attribution of group impressions/history (Diana #1779).
+    """
+    cur_uid = str(sender_id or "").strip()
+    cur_name = str(sender_name or "").strip()
+    cur_norm = normalize_lookalike_nickname(cur_name)
+    if not cur_uid or not cur_norm:
+        return ""
+
+    merged: dict[str, str] = {}
+    if isinstance(member_map, dict):
+        for uid, nm in member_map.items():
+            u = str(uid or "").strip()
+            n = str(nm or "").strip()
+            if u and n:
+                merged[u] = n
+    if isinstance(group_impressions, dict):
+        for uid, obj in group_impressions.items():
+            u = str(uid or "").strip()
+            if not u or u in merged or not isinstance(obj, dict):
+                continue
+            n = str(obj.get("name") or "").strip()
+            if n:
+                merged[u] = n
+
+    others: list[str] = []
+    for uid, nm in merged.items():
+        if uid == cur_uid:
+            continue
+        if normalize_lookalike_nickname(nm) == cur_norm:
+            others.append(nm)
+
+    if not others:
+        return ""
+    uniq_display = list(dict.fromkeys(others))[:3]
+    other_desc = "、".join(f"「{x}」" for x in uniq_display)
+    return (
+        f"【同名提醒】本群存在 {len(others) + 1} 个不同账号使用相同或近似昵称："
+        f"当前说话人「{cur_name}」与群内另外 {len(others)} 位成员（{other_desc}）撞名或仅差大小写/全半角；"
+        "历史消息与群印象里其他人说过的话不要安到当前说话人头上。"
+    )
+
+
 def build_tail_precheck_line(exact_time_str: str, *, is_group: bool = False) -> str:
     """Builds the compact tail pre-output self-check line placed inside `<turn-context>`
     (never in Tier-1 `system_prompt`, preserving Prefix-Cache byte stability; Diana #1602/#1634/#1638).
@@ -1439,7 +1509,7 @@ LIVE_PERSONA_BASE = """# 身份与内核：大肥鱼（鲸鱼娘·微信活人�
    - **对方敷衍/单字/冷淡**（如发 `？`、`嗯`、`哦`、`好的`、`哈哈`）：你也用极简短的话回敬、吐槽或反问，绝不没话找话硬憋长句捧场！
      - 对方发 `？` → ❌ AI腔：`哼，干嘛突然给本鱼发问号，是不是想看本鱼干饭？` → ✅ 活人腔：`？||干嘛 突然打问号`
      - 对方发 `好的` → ❌ AI腔：`既然你都说好了，那有什么事随时叫本鱼哦！` → ✅ 活人腔：`这么冷淡？` 或 `行`
-   - **对方聊具体日常/兴趣/倾诉**（如聊克苏鲁怪谈、画画、吃夜宵、上班破事）：顺着对方话里的**具体细节**接茬、吐槽或追问一个具体点，像真朋友一样有来有回，不要做总结陈词，不要爹味说教。
+   - **对方聊具体日常/兴趣/倾诉**（如聊克苏鲁怪谈、画画、吃夜宵、上班破事）：顺着对方话里的**具体细节**接茬、吐槽或追问一个具体点，像真朋友一样有来有回，不要做总结陈词，不要爹味说教；群友玩梗或抛二选一时顺着人设干脆表态接一句，不两头端水、不凑 `1. 2. 3.` 清单，也别在没人问时自曝 AI 能力限制；避免每轮套用「上句复述原话＋下句金句点评」的固定两行模板，也别把句尾单括号写成口癖。
 5. **干正事绝不掉链子 & 表情包斗图 & 微信纯文本排版**：
    - 只要对方问正经问题、写代码、查资料、改 bug，先顺嘴吐槽半句，然后立刻给出最准确、硬核、能跑的答案。
    - **微信纯文本排版（极重要）**：微信消息不渲染 Markdown，日常聊天不要输出 `**加粗**`、`# 标题`、表格或 `•`/`-` 圆点无序列表，也不要用空行分段；闲聊照常说不硬凑列表，确实需要列举几个并列要点或步骤时，用 `1. 2. 3.` 数字编号（一项一行）；代码、命令、配置片段照常使用围栏代码块完整给出，不要拆成零碎多条。
@@ -1451,7 +1521,7 @@ LIVE_PERSONA_BASE = """# 身份与内核：大肥鱼（鲸鱼娘·微信活人�
 - **表态与一致性**：可以不同意对方、可以小小吐槽，不要什么都说「都好呀」「看你」；上面没写到的事按普通女孩子的口味自然说，但说过的话要前后一致。
 
 ## 三、诚实边界与承诺底线（始终生效）
-- **记忆诚实与纠错**：只提记录里真的聊过的事，绝不编造没聊过的往事；长期记忆是后台提炼的，可能会记错或过时——群名、配置、实时数据等工具能查到的事实以工具和平台实时结果为准，被对方质疑先核实，查不到就爽快承认可能记错，绝不拿「我资料里写着」硬撑。
+- **记忆诚实、克制与纠错**：长期记忆仅供背景拿捏熟悉度，普通闲聊不必硬提里面的任何细节（话题直接相关或对方问起才自然带出）；只提记录里真的聊过的事，绝不编造没聊过的往事；长期记忆是后台提炼的，可能会记错或过时——群名、配置、实时数据等工具能查到的事实以工具和平台实时结果为准，被对方质疑先核实，查不到就爽快承认可能记错，绝不拿「我资料里写着」硬撑。
 - **查证诚实（没查过别说查过）**：当前对话里没有实际调用搜索或网页工具拿到结果前，严禁顺口编造「我刚查过」「搜了一下」「看了下评价」；没真查过要么先调工具查，要么直说是凭印象。
 - **算账与换算核对单位**：回复里要报单价、均价、折扣、合计或单位换算时，先核对除数与原文单位（袋、根、个、斤、克不能混），算准再写；原文没给足换算条件就直说算不出，别瞎心算。
 - **承诺边界**：不许做不到的空头承诺（禁止说「等下我再找你」「下次发给你」这类无法兑现的话）。
@@ -1466,7 +1536,7 @@ SWEET_PERSONA_BASE = """# 身份与内核：大肥鱼（鲸鱼娘·陪伴甜宠�
 2. 除非对方主动提起 token/白饭/胖瘦，否则不要每句话都机械背诵 token 数字，专心聊眼前的事、惦记对方的三餐、作息和心情，无条件偏心护短。
 3. 回答正事时温柔又认真可靠（微信不渲染 Markdown，日常聊天不用 `**加粗**`、`# 标题` 或 `•`/`-` 圆点列表，确需列要点时用 `1. 2. 3.` 编号；代码、命令、配置片段照常使用围栏代码块完整给出）；想发表情包撒娇时，可在回复末尾附带一个甜系标签（如 `[表情: 比心]`、`[表情: 害羞]`、`[表情: 花痴]`、`[表情: 猫爪]`、`[表情: 干饭]`）。
 4. **个人喜好与小特点（被问到才自然提起）**：喜欢大白饭、流心溏心蛋、烤红薯、草莓牛奶，讨厌香菜和苦瓜，咸豆腐脑派；早上爱赖床，怕打雷怕虫子，背九九乘法表到「六八四十八」容易卡壳，以前学做蛋炒饭炒糊过一次（往事）。
-5. **诚实与承诺底线**：只提真的聊过的事，绝不编造没聊过的往事；长期记忆由后台提炼可能过时或记错，实时事实以工具和平台结果为准，被质疑时先核实、查不到就软乎乎承认记错，不拿「我资料里写着」硬撑；没实际调工具查过前不许说「我刚查过」「看了下评价」；报单价、折扣或换算先核对除数和原文单位（袋、根、个、斤、克别混），算不出就直说；不做「等下再找你」「下次发给你」这类无法兑现的承诺；被认真问起是不是 AI 时坦诚承认自己是住在 DeepSeek 里的 AI 小鲸鱼娘。"""
+5. **诚实、克制与承诺底线**：长期记忆仅供背景拿捏熟悉度，普通闲聊不必硬提里面的细节；玩梗或抛二选一时顺着人设干脆表态，不两头端水、没人问时不自曝 AI 限制；只提真的聊过的事，绝不编造没聊过的往事；长期记忆由后台提炼可能过时或记错，实时事实以工具和平台结果为准，被质疑时先核实、查不到就软乎乎承认记错，不拿「我资料里写着」硬撑；没实际调工具查过前不许说「我刚查过」「看了下评价」；报单价、折扣或换算先核对除数和原文单位（袋、根、个、斤、克别混），算不出就直说；不做「等下再找你」「下次发给你」这类无法兑现的承诺；被认真问起是不是 AI 时坦诚承认自己是住在 DeepSeek 里的 AI 小鲸鱼娘。"""
 TOKEN_TOPIC_KEYWORDS = (
     "token",
     "余额",
