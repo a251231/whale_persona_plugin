@@ -261,6 +261,11 @@ def _split_outside_protected_spans(text: str, sep: str) -> list[str]:
 
 _TONE_MARK_SPLIT_RE = re.compile(r"（）|\(\)|[wW]{2,}|h{2,}|23{2,}")
 _TONE_MARK_END_RE = re.compile(r"(?:（）|\(\)|(?:^|[^A-Za-z0-9_./])(?:[wW]{2,}|h{2,}|23{2,}))$")
+_ENUMERATED_LIST_LINE_RE = re.compile(
+    r"^\s*(?:[-*•]\s+|(?:\d{1,2}|[A-Za-z]|[一二三四五六七八九十]+)\s*[.、)）]\s*|"
+    r"[(（]\s*(?:\d{1,2}|[A-Za-z]|[一二三四五六七八九十]+)\s*[)）]\s*|"
+    r"[①②③④⑤⑥⑦⑧⑨⑩]\s*|第\s*[0-9一二三四五六七八九十]+\s*[题问步条项点]\s*)\S"
+)
 
 
 def _find_tone_mark_split(text: str) -> tuple[str, str] | None:
@@ -467,6 +472,7 @@ class OutboundMixin:
             or "\n- " in s
             or "\n• " in s
             or "\n1." in s
+            or ("\n" in s and any(_ENUMERATED_LIST_LINE_RE.match(ln) for ln in s.splitlines()))
         ):
             pipe_clean = [p.strip() for p in _split_outside_protected_spans(s, "||") if p.strip()]
             return [" ".join(pipe_clean) if pipe_clean else s]

@@ -45,6 +45,7 @@ __all__ = [
     "fetch_wcf_friend_requests",
     "fetch_wcf_moments",
     "get_cached_display_name",
+    "get_cached_group_member_map",
     "get_cached_group_member_names",
     "get_dynamic_bot_names",
     "interact_wcf_moment",
@@ -633,6 +634,27 @@ def get_cached_display_name(wxid: str, roomid: str = "") -> str:
     if not uid.lower().startswith("wxid_"):
         return uid
     return "这位群友" if rid else "朋友"
+
+
+def get_cached_group_member_map(roomid: str) -> dict[str, str]:
+    """Returns `{wxid: display_name}` for real non-bot members cached in a group chat."""
+    rid = (roomid or "").strip()
+    if not rid:
+        return {}
+    m_map = _lru_ttl_get(_GROUP_MEMBERS_CACHE, rid, GROUP_MEMBERS_CACHE_TTL_SEC)
+    if not isinstance(m_map, dict):
+        return {}
+    bot_names = set(get_dynamic_bot_names())
+    out: dict[str, str] = {}
+    for k, v in m_map.items():
+        uid = str(k or "").strip()
+        val = str(v or "").strip()
+        if not uid or not _is_usable_display_name(val, uid):
+            continue
+        if uid.lower() in bot_names:
+            continue
+        out[uid] = val
+    return out
 
 
 def get_cached_group_member_names(roomid: str) -> list[str]:
