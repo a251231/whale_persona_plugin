@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import inspect
 import langbot_plugin.api.entities.builtin.platform.message as platform_message
 import logging
 import os
@@ -707,7 +708,16 @@ class OutboundMixin:
                 q.append(p[:80])
 
     @staticmethod
-    def _reply(event_ctx: context.EventContext, text: str = "", image_b64: str | None = None) -> None:
+    def _supports_reply_message_chain(event: Any) -> bool:
+        if event is None:
+            return False
+        model_fields = getattr(type(event), "model_fields", None)
+        if isinstance(model_fields, dict):
+            return "reply_message_chain" in model_fields
+        return hasattr(event, "reply_message_chain")
+
+    @staticmethod
+    async def _reply(event_ctx: context.EventContext, text: str = "", image_b64: str | None = None) -> None:
         comps: list[Any] = []
         if text:
             comps.append(platform_message.Plain(text=text))
@@ -716,7 +726,16 @@ class OutboundMixin:
             comps.append(platform_message.Image(base64=uri_b64))
         if not comps:
             return
-        event_ctx.event.reply_message_chain = platform_message.MessageChain(comps)
+        chain = platform_message.MessageChain(comps)
+        ev = getattr(event_ctx, "event", None)
+        if OutboundMixin._supports_reply_message_chain(ev):
+            ev.reply_message_chain = chain
+        else:
+            reply_fn = getattr(event_ctx, "reply", None)
+            if callable(reply_fn):
+                res = reply_fn(chain)
+                if inspect.isawaitable(res):
+                    await res
         event_ctx.prevent_default()
 
     async def _reply_group_no_at(
@@ -733,7 +752,7 @@ class OutboundMixin:
         if ok:
             event_ctx.prevent_default()
         else:
-            self._reply(event_ctx, text, image_b64)
+            await self._reply(event_ctx, text, image_b64)
 
 
     def _record_group_side_reply(
@@ -796,7 +815,7 @@ class OutboundMixin:
         if is_group:
             await self._reply_group_no_at(event_ctx, target_id, first_txt, first_img)
         else:
-            self._reply(event_ctx, first_txt, first_img)
+            await self._reply(event_ctx, first_txt, first_img)
         if len(bubbles) > 1:
             self._start_session_task(
                 session_key,
