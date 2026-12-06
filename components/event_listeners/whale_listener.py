@@ -290,8 +290,8 @@ class WhaleListener(
         async def _on_person_normal(event_ctx: context.EventContext) -> None:
             await self._handle_chat(event_ctx, is_group=False)
 
-        @self.handler(events.GroupNormalMessageReceived)
-        async def _on_group_normal(event_ctx: context.EventContext) -> None:
+        @self.handler(events.GroupMessageReceived)
+        async def _on_group_message(event_ctx: context.EventContext) -> None:
             await self._handle_chat(event_ctx, is_group=True)
 
     async def shutdown(self) -> None:
@@ -1384,6 +1384,18 @@ class WhaleListener(
             self._seen_set.add(key)
             return False
 
+    @staticmethod
+    def _extract_event_meta(ev_obj: Any) -> tuple[Any, Any]:
+        """Extract platform sender and source_platform_object from event or nested message_event."""
+        ev_msg = getattr(ev_obj, "message_event", None)
+        ev_sender = getattr(ev_obj, "sender", None)
+        if ev_sender is None and ev_msg is not None:
+            ev_sender = getattr(ev_msg, "sender", None)
+        ev_raw_obj = getattr(ev_obj, "source_platform_object", None)
+        if ev_raw_obj is None and ev_msg is not None:
+            ev_raw_obj = getattr(ev_msg, "source_platform_object", None)
+        return ev_sender, ev_raw_obj
+
     async def _handle_chat(self, event_ctx: context.EventContext, *, is_group: bool) -> None:
         if event_ctx.is_prevented_default():
             return
@@ -1406,7 +1418,7 @@ class WhaleListener(
                 and g_settings_early.get("enabled", True)
             ):
                 msg_chain = getattr(event_ctx.event, "message_chain", None)
-                ev_raw_obj = getattr(event_ctx.event, "source_platform_object", None)
+                _, ev_raw_obj = self._extract_event_meta(event_ctx.event)
                 raw_source_content = str(
                     ev_raw_obj.get("content", "") if isinstance(ev_raw_obj, dict) else ""
                 ).strip()
@@ -1443,8 +1455,7 @@ class WhaleListener(
     ) -> None:
         msg_chain = getattr(event_ctx.event, "message_chain", None)
         ev_obj = event_ctx.event
-        ev_sender = getattr(ev_obj, "sender", None)
-        ev_raw_obj = getattr(ev_obj, "source_platform_object", None)
+        ev_sender, ev_raw_obj = self._extract_event_meta(ev_obj)
         raw_source_content = str(
             ev_raw_obj.get("content", "") if isinstance(ev_raw_obj, dict) else ""
         ).strip()
@@ -1489,7 +1500,7 @@ class WhaleListener(
                 if is_group:
                     self._group_active_conv.pop(session_key, None)
                     self._group_repeat_tracker.pop(session_key, None)
-            self._reply(event_ctx, message)
+            await self._reply(event_ctx, message)
             return
         settings = self._settings_for(target_id, is_group=is_group)
 
@@ -1787,7 +1798,10 @@ class WhaleListener(
                         act_set = conv.get("active_speakers")
                         if isinstance(act_set, set):
                             act_set.discard(sender_id)
-                        if not is_recent_same_speaker_img:
+                        quiet_set = conv.setdefault("quiet_speakers", set())
+                        if isinstance(quiet_set, set) and sender_id:
+                            quiet_set.add(sender_id)
+                        if not is_recent_same_speaker_img and not self._should_ignore_plugin_command(effective_text):
                             repeated_txt = df.check_group_random_repeat(
                                 self._group_repeat_tracker,
                                 settings,
@@ -1799,6 +1813,9 @@ class WhaleListener(
                             if repeated_txt:
                                 await self._reply_group_no_at(event_ctx, launcher_id, repeated_txt)
                         return
+
+                if self._should_ignore_plugin_command(effective_text):
+                    return
 
                 # Diana Feature 1: Random Repeat (0 LLM token, >=2 users, 30% prob, 60s cooldown)
                 repeated_txt = df.check_group_random_repeat(
@@ -2060,7 +2077,7 @@ class WhaleListener(
                 )
                 hist_user_text = f"[发送了文件《{fname}》]"
             else:
-                self._reply(event_ctx, f"收到文件《{fname}》啦，但这会儿文件还在下载或者格式受限没能提取出文字，你可以直接把里面的关键段落发出来给我看")
+                await self._reply(event_ctx, f"收到文件《{fname}》啦，但这会儿文件还在下载或者格式受限没能提取出文字，你可以直接把里面的关键段落发出来给我看")
                 return
         elif fwd_title or fwd_des:
             if is_bot_fwd:
@@ -2163,7 +2180,7 @@ class WhaleListener(
 
         api_key = self._get_config_str("deepseek_api_key", DEFAULT_API_KEY)
         if not api_key:
-            self._reply(event_ctx, "粮仓还没钥匙呢！请先在 LangBot 插件配置中填入你的 DeepSeek API Key 再喊我干饭")
+            await self._reply(event_ctx, "粮仓还没钥匙呢！请先在 LangBot 插件配置中填入你的 DeepSeek API Key 再喊我干饭")
             return
 
         base_url = self._get_config_str("deepseek_base_url", DEFAULT_BASE_URL).rstrip("/")
@@ -2803,7 +2820,7 @@ class WhaleListener(
         except Exception as exc:
             logger.warning("Whale persona DeepSeek API call failed: %s", exc)
             if parsed_link_card:
-                self._reply(event_ctx, parsed_link_card, parsed_link_img_b64)
+                await self._reply(event_ctx, parsed_link_card, parsed_link_img_b64)
             elif not is_group or self._is_group_woken(msg_chain, effective_text, ev_raw_obj) or is_quoting_bot:
                 now_err = time.time()
                 last_err_tip = float(self._error_tip_ts.get(session_key, 0.0) or 0.0)
@@ -2823,7 +2840,7 @@ class WhaleListener(
                     if is_group:
                         await self._reply_group_no_at(event_ctx, launcher_id, tip_txt)
                     else:
-                        self._reply(event_ctx, tip_txt)
+                        await self._reply(event_ctx, tip_txt)
             return
 
         if parsed_link_card:

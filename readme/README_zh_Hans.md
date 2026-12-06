@@ -2,16 +2,16 @@
 
 <img src="../assets/memes/ganfan.jpg" width="120" style="border-radius: 50%;" alt="大肥鱼 Dafeiyu" />
 
-# 🐋 LangBot 大肥鱼插件 (`whale_persona_plugin` v0.5.6)
+# 🐋 LangBot 大肥鱼插件 (`whale_persona_plugin` v0.5.7)
 **DeepSeek 鲸鱼娘「活人感全家桶」 × Diana 全能扩展 × 微信 4.1 V7 原生增强**
 
-[![Version](https://img.shields.io/badge/version-v0.5.6-blue.svg)](../manifest.yaml)
+[![Version](https://img.shields.io/badge/version-v0.5.7-blue.svg)](../manifest.yaml)
 [![Release](https://img.shields.io/github/v/release/a251231/whale_persona_plugin?label=release&color=00B4D8)](https://github.com/a251231/whale_persona_plugin/releases)
 [![CI](https://github.com/a251231/whale_persona_plugin/actions/workflows/ci.yml/badge.svg)](https://github.com/a251231/whale_persona_plugin/actions/workflows/ci.yml)
 [![Python](https://img.shields.io/badge/python-3.10%2B-3776AB.svg)](../requirements.txt)
 [![LangBot](https://img.shields.io/badge/LangBot-Plugin%20v1-00B4D8.svg)](https://github.com/RockChinQ/LangBot)
 [![Model](https://img.shields.io/badge/DeepSeek-deepseek--flash-4D6BFE.svg)](https://api.deepseek.com)
-[![Tests](https://img.shields.io/badge/tests-302%20passed-brightgreen.svg)](../tests/)
+[![Tests](https://img.shields.io/badge/tests-308%20passed-brightgreen.svg)](../tests/)
 [![License](https://img.shields.io/badge/license-MIT-green.svg)](#-十许可证与致谢)
 
 [核心模块](#-一核心模块总览dsh-六大件--diana-扩展--微信-41-v7-原生增强) •
@@ -159,6 +159,7 @@ whale_persona_plugin/
 | **热闹** | 可连续接话；插话判断至少间隔 `120` 秒、普通消息累计 `4` 条；开启复读 | 允许后台主动搭话（用户未回期间最多 2 次） |
 
 - **作用域隔离**：**设置只影响当前群或当前私聊用户**，不影响其他聊天。未单独设置过的会话继承默认设置，不会自动改写其他会话档位。三个档位均不改变语音、表情、人格或朋友圈设置。
+- **群聊前置监听与连续接话**：群消息通过 LangBot `GroupMessageReceived` 在群响应规则前接入，即使机器人开启了“仅 `@` 触发”，已启用大肥鱼的群仍可正常完成上下文缓冲、句首/句尾 `@` 唤醒、活跃窗口连续接话（同一人 90 秒、其他群友 60 秒及 120 秒话题续接）、主动插话与偷图；未启用群及签到/其他插件指令不会拦截 `prevent_default()`。
 - **群语音响应规则**：群语音转写后若点名机器人直接回应；非安静档位下，引用机器人或同一群友 60 秒内连续跟进的语音也可直接回应。
 - **群聊 30 分钟临时闭麦冷却**：群内发送 `大肥鱼 闭嘴` / `大肥鱼 安静会儿` / `它能闭嘴吗` 等自然语言指令时，大肥鱼将在本群自动闭麦潜水 **30 分钟**（暂停主动插话、连续接话与复读）；期间若群友直接 `@` 或点名「大肥鱼」，则立即响应并解除冷却。
 

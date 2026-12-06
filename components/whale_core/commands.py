@@ -57,6 +57,7 @@ __all__ = [
     "SMS_OR_PHONE_RE",
     "STRIP_TRIGGER_RE",
     "WOKEN_MUTE_RE",
+    "_shares_topic_keyword",
     "_strip_urls_emails_and_paths_for_wake",
 ]
 
@@ -107,6 +108,33 @@ _WAKE_FILENAME_RE = re.compile(
     r"(?<![A-Za-z0-9_])[A-Za-z0-9_-]+\.(?:py|js|ts|tsx|jsx|go|rs|java|c|cpp|h|hpp|json|yaml|yml|toml|ini|cfg|conf|md|txt|log|sh|bat|ps1|exe|dll|zip|tar|gz|png|jpg|jpeg|gif|webp|pdf|docx|xlsx|pptx)\b",
     re.IGNORECASE,
 )
+
+
+_CONTINUATION_STOP_BIGRAMS = frozenset({
+    "什么", "怎么", "这样", "那样", "可以", "没有", "不是", "还是", "就是",
+    "觉得", "感觉", "我们", "你们", "他们", "大家", "一下", "一点", "时候",
+    "今天", "明天", "昨天", "现在", "刚才", "真的", "哈哈", "好的", "行吧",
+    "没事", "知道", "不会", "不能", "应该", "但是", "不过", "因为", "所以",
+    "如果", "虽然", "已经", "一直", "比较", "非常", "确实", "可能", "大概",
+    "肯定", "其实", "反正", "顺便", "有点", "一起", "一样", "一个", "这个",
+    "那个", "这些", "那些", "哪里", "哪个", "这么", "那么", "出来", "进来",
+    "回去", "过去", "起来", "下去", "自己", "别人", "东西", "事情",
+})
+_CJK_RUN_RE = re.compile(r"[\u4e00-\u9fff]{2,}")
+
+
+def _shares_topic_keyword(text: str, last_bot_reply: str) -> bool:
+    """True when a follow-up mentions a substantive 2-char CJK keyword from the bot's last reply."""
+    s = (text or "").strip()
+    bot = (last_bot_reply or "").strip()
+    if not s or not bot or s == bot:
+        return False
+    for run in _CJK_RUN_RE.findall(s):
+        for i in range(len(run) - 1):
+            bg = run[i : i + 2]
+            if bg not in _CONTINUATION_STOP_BIGRAMS and bg in bot:
+                return True
+    return False
 
 
 def _strip_urls_emails_and_paths_for_wake(text: str) -> str:
@@ -503,6 +531,7 @@ class CommandMixin:
                 "last_bot_ts": now,
                 "last_speaker_id": speaker_id,
                 "active_speakers": active_speakers,
+                "quiet_speakers": set(),
                 "last_bot_reply": (reply_text or "").strip()[:120],
             },
         )
@@ -544,18 +573,26 @@ class CommandMixin:
             return False
         last_speaker = str(conv.get("last_speaker_id", ""))
         active_speakers: set[str] = conv.get("active_speakers") or set()
-        # 1) Golden Window (75s): the same person (or active participant) who just chatted with Dafeiyu follows up
-        if (sender_id == last_speaker or sender_id in active_speakers) and elapsed <= 75.0:
+        quiet_speakers: set[str] = conv.get("quiet_speakers") or set()
+        # 1) Golden Window (90s): the same person (or active participant) who just chatted with Dafeiyu follows up
+        if (sender_id == last_speaker or sender_id in active_speakers) and elapsed <= 90.0:
             return True
-        # 2) Hot Group Window (20s): another group member speaks right after Dafeiyu spoke
-        if elapsed <= 20.0:
+        # 2) Hot Group Window (60s): another group member speaks after Dafeiyu (unless already judged off-topic)
+        if elapsed <= 60.0 and sender_id not in quiet_speakers:
             return True
-        # 3) Discussion / Referent Window (up to 90s): group members explicitly discussing Dafeiyu
+        # 3) Discussion / Topic-Echo Window (up to 120s): group members explicitly discussing Dafeiyu
+        #    or echoing a substantive topic word from Dafeiyu's last reply (e.g. "除了火锅勒")
         discussion_kws = (
             "这家伙", "这货", "这鱼", "肥鱼", "鲸鱼", "鲸鱼娘", "小鲸鱼",
             "机器人", "AI", "ai", "人机",
         )
-        if elapsed <= 90.0 and any(kw in s for kw in discussion_kws):
+        if elapsed <= 120.0 and any(kw in s for kw in discussion_kws):
+            return True
+        if (
+            elapsed <= 120.0
+            and sender_id not in quiet_speakers
+            and _shares_topic_keyword(s, str(conv.get("last_bot_reply", "")))
+        ):
             return True
         return False
 
@@ -593,18 +630,22 @@ class CommandMixin:
             except Exception:
                 pass
         s = (raw_text or "").strip()
+        s_safe = _strip_urls_emails_and_paths_for_wake(s)
+        # Match explicit @<bot> anywhere in the message (leading, middle, or trailing, e.g. "三个人一起吃的@Free ")
+        for m_name in re.findall(r"(?<![A-Za-z0-9._%+-])@([^\s\u2005,，:：？\?!！]+)", s_safe):
+            if m_name.lower() in bot_names or any(w in m_name for w in ("大肥鱼", "鲸鱼娘", "小鲸鱼", "鲸鱼人设", "肥鱼")):
+                return True
         m_lead = re.match(r"^(?:@[^\s\u2005]+[\s\u2005]*)+", s)
         if m_lead:
-            leading_mentions = re.findall(r"@([^\s\u2005,，:：]+)", m_lead.group(0))
+            leading_mentions = re.findall(r"@([^\s\u2005,，:：？\?!！]+)", m_lead.group(0))
             for m_name in leading_mentions:
                 if m_name.lower() in bot_names or any(w in m_name for w in ("大肥鱼", "鲸鱼娘", "小鲸鱼", "肥鱼")):
                     return True
                 has_other_at = True
         s_no_at = re.sub(r"^(?:@[^\s\u2005]+[\s\u2005]*)+", "", s).strip()
-        s_safe = _strip_urls_emails_and_paths_for_wake(s)
         s_no_at_safe = _strip_urls_emails_and_paths_for_wake(s_no_at)
         if has_other_at:
-            return bool(re.match(r"^(?:大肥鱼|鲸鱼娘|小鲸鱼|鲸鱼人设)(?:[,，:：\s]|$)", s_no_at_safe))
+            return bool(re.match(r"^(?:大肥鱼|鲸鱼娘|小鲸鱼|鲸鱼人设)(?:[,，:：？\?!！\s]|$)", s_no_at_safe))
         if GROUP_WAKE_RE.match(s_safe) or GROUP_WAKE_RE.match(s_no_at_safe):
             return True
         for bn in bot_names:
@@ -612,17 +653,19 @@ class CommandMixin:
                 esc_bn = re.escape(bn)
                 is_ascii_bn = bn.isascii() and any(ch.isalnum() for ch in bn)
                 lead_pat = (
-                    rf"^(?:{esc_bn})(?![A-Za-z0-9_])(?:[,，:：\s]|$)"
+                    rf"^(?:{esc_bn})(?![A-Za-z0-9_])(?:[,，:：？\?!！\s]|$)"
                     if is_ascii_bn
-                    else rf"^(?:{esc_bn})(?:[,，:：\s]|$)"
+                    else rf"^(?:{esc_bn})(?:[,，:：？\?!！\s]|$)"
                 )
+                # Trailing non-@ name address: ASCII bot names require explicit punctuation (", Free?") to
+                # avoid false positives on ordinary English ("I am free"); CJK names accept space or punctuation.
                 tail_pat = (
-                    rf"(?<![A-Za-z0-9_])(?:{esc_bn})[,，:：？\?\!\s]*$"
+                    rf"[,，:：]\s*(?:{esc_bn})(?![A-Za-z0-9_])[,，:：？\?!！\s]*$"
                     if is_ascii_bn
-                    else rf"(?:{esc_bn})[,，:：？\?\!\s]*$"
+                    else rf"(?:^|[,，:：\s])(?:{esc_bn})[,，:：？\?!！\s]*$"
                 )
                 if re.match(lead_pat, s_no_at_safe, re.IGNORECASE) or (
-                    re.match(tail_pat, s_no_at_safe, re.IGNORECASE)
+                    re.search(tail_pat, s_no_at_safe, re.IGNORECASE)
                 ):
                     return True
         return False
@@ -660,7 +703,7 @@ class CommandMixin:
             except Exception:
                 pass
         s_safe = _strip_urls_emails_and_paths_for_wake(raw_text)
-        for m_name in re.findall(r"(?<![A-Za-z0-9._%+-])@([^\s\u2005,，:：]+)", s_safe):
+        for m_name in re.findall(r"(?<![A-Za-z0-9._%+-])@([^\s\u2005,，:：？\?!！]+)", s_safe):
             if m_name.lower() in bot_names or any(w in m_name for w in ("大肥鱼", "鲸鱼娘", "小鲸鱼", "鲸鱼人设", "肥鱼")):
                 return True
         return False
@@ -701,16 +744,23 @@ class CommandMixin:
             if not bn_str:
                 continue
             esc = re.escape(bn_str)
-            # Strip @<bot_name> or @<bot_wxid> anywhere in the message (e.g. trailing "锐评一下 @Free")
-            s = re.sub(rf"@(?:{esc})(?:[\s\u2005,，:：]+|$)", " ", s, flags=re.IGNORECASE).strip()
+            is_ascii_bn = bn_str.isascii() and any(ch.isalnum() for ch in bn_str)
+            # Strip @<bot_name> or @<bot_wxid> anywhere in the message (e.g. "三个人一起吃的@Free " or "真的吗@Free？")
+            at_pat = (
+                rf"(?<![A-Za-z0-9._%+-])@(?:{esc})(?![A-Za-z0-9_])[\s\u2005,，:：]*"
+                if is_ascii_bn
+                else rf"(?<![A-Za-z0-9._%+-])@(?:{esc})[\s\u2005,，:：]*"
+            )
+            s = re.sub(at_pat, " ", s, flags=re.IGNORECASE).strip()
             if len(bn_str) >= 2 and not bn_str.lower().startswith("wxid_"):
-                s = re.sub(
-                    rf"^(?:{esc})(?:[,，:：\s]+|$)",
-                    "",
-                    s,
-                    flags=re.IGNORECASE,
-                ).strip()
-        return s
+                lead_pat = (
+                    rf"^(?:{esc})(?![A-Za-z0-9_])(?:[,，:：\s]+|$)"
+                    if is_ascii_bn
+                    else rf"^(?:{esc})(?:[,，:：\s]+|$)"
+                )
+                s = re.sub(lead_pat, "", s, flags=re.IGNORECASE).strip()
+        s = re.sub(r"[ \t]{2,}", " ", s)
+        return re.sub(r"[ \t]+([？\?!！,，。:：])", r"\1", s).strip()
 
 
     async def _dispatch_prefix_command(
@@ -750,7 +800,7 @@ class CommandMixin:
                     self._record_bot_sent(tts_txt, session_key)
                     event_ctx.prevent_default()
                 else:
-                    self._reply(event_ctx, tts_txt)
+                    await self._reply(event_ctx, tts_txt)
                 return True, effective_text
 
         # 2. Meme / Sticker commands (yyh-001/dsh-meme 24 Dafeiyu memes)
@@ -764,7 +814,7 @@ class CommandMixin:
                 f"📌 全部可用表情（共 {len(MEME_MAP)} 款）：\n{all_tags}\n\n"
                 f"💡 发送「大肥鱼 表情 <名称>」（如：大肥鱼 表情 干饭）即可指定发送；日常聊天也会根据心情自动配图！"
             )
-            self._reply(event_ctx, msg, b64)
+            await self._reply(event_ctx, msg, b64)
             return True, effective_text
 
         if has_cmd_wake and (cmd_body.startswith("表情 ") or cmd_body.startswith("发图 ")):
@@ -772,10 +822,10 @@ class CommandMixin:
             resolved = self._resolve_meme_b64(q_name)
             if resolved:
                 tag_hit, b64 = resolved
-                self._reply(event_ctx, "", b64)
+                await self._reply(event_ctx, "", b64)
             else:
                 all_tags = "、".join(MEME_MAP.keys())
-                self._reply(event_ctx, f"没找到「{q_name}」这张表情包哦，目前有这 24 张：{all_tags}")
+                await self._reply(event_ctx, f"没找到「{q_name}」这张表情包哦，目前有这 24 张：{all_tags}")
             return True, effective_text
 
         # 3. Moments / Cyber Feed commands (strict U-01 owner auth for real WeChat Moments)
@@ -785,7 +835,7 @@ class CommandMixin:
             or cmd_body.startswith("写朋友圈 ")
         ):
             if is_group:
-                self._reply(
+                await self._reply(
                     event_ctx,
                     "真实微信朋友圈发布仅限号主在私聊里操作哦~ 群里看鱼塘假想动态可发「大肥鱼 朋友圈」。",
                 )
@@ -793,12 +843,12 @@ class CommandMixin:
             if not self._is_configured_owner(sender_id):
                 id_hint = self._owner_denied_id_hint(sender_id)
                 if id_hint:
-                    self._reply(
+                    await self._reply(
                         event_ctx,
                         f"发真实朋友圈仅限主人私聊可用，目前插件配置尚未填写 owner_ids。{id_hint}",
                     )
                 else:
-                    self._reply(event_ctx, "哼，发真实朋友圈可是主人的专属权限，外人使唤不动本鱼~")
+                    await self._reply(event_ctx, "哼，发真实朋友圈可是主人的专属权限，外人使唤不动本鱼~")
                 return True, effective_text
             topic = re.sub(
                 r"^(?:@[^\s\u2005]+[\s\u2005]*)*(?:大肥鱼|鲸鱼娘|小鲸鱼|鲸鱼人设)\s*(?:发朋友圈|写朋友圈)\s*",
@@ -806,20 +856,20 @@ class CommandMixin:
                 effective_text.strip(),
             ).strip()
             card_txt, meme_b64 = await self._generate_and_post_moment(topic)
-            self._reply(event_ctx, card_txt, meme_b64)
+            await self._reply(event_ctx, card_txt, meme_b64)
             return True, effective_text
 
         if (has_cmd_wake and cmd_body in ("朋友圈", "鱼塘朋友圈")) or cmd_norm == "鱼塘朋友圈":
             lines, meme_b64 = self._format_fish_pond_wall()
             lines.append("💡 发「大肥鱼 点赞鱼塘」（或「大肥鱼 点赞」）给鱼塘动态点赞；号主私聊发「大肥鱼 发朋友圈 [主题]」可发真实朋友圈！")
-            self._reply(event_ctx, "\n".join(lines), meme_b64 if settings["meme_enabled"] else None)
+            await self._reply(event_ctx, "\n".join(lines), meme_b64 if settings["meme_enabled"] else None)
             return True, effective_text
 
         if (has_cmd_wake and cmd_body in ("刷朋友圈", "看朋友圈", "看看朋友圈")) or cmd_norm == "刷朋友圈":
             msg_txt, meme_b64 = await self._browse_and_roast_moments(
                 is_group=is_group, sender_id=sender_id, session_key=session_key
             )
-            self._reply(event_ctx, msg_txt, meme_b64 if settings["meme_enabled"] else None)
+            await self._reply(event_ctx, msg_txt, meme_b64 if settings["meme_enabled"] else None)
             return True, effective_text
 
         m_like_idx = (
@@ -835,7 +885,7 @@ class CommandMixin:
                 action="like",
                 index_num=int(m_like_idx.group(1)),
             )
-            self._reply(event_ctx, msg_txt, meme_b64 if settings["meme_enabled"] else None)
+            await self._reply(event_ctx, msg_txt, meme_b64 if settings["meme_enabled"] else None)
             return True, effective_text
 
         m_comment_idx = (
@@ -852,7 +902,7 @@ class CommandMixin:
                 index_num=int(m_comment_idx.group(1)),
                 custom_comment=(m_comment_idx.group(2) or "").strip(),
             )
-            self._reply(event_ctx, msg_txt, meme_b64 if settings["meme_enabled"] else None)
+            await self._reply(event_ctx, msg_txt, meme_b64 if settings["meme_enabled"] else None)
             return True, effective_text
 
         if has_cmd_wake and cmd_body in ("好友申请", "查看好友申请", "好友请求"):
@@ -862,7 +912,7 @@ class CommandMixin:
                 session_key=session_key,
                 action="list",
             )
-            self._reply(event_ctx, msg_txt, meme_b64 if settings["meme_enabled"] else None)
+            await self._reply(event_ctx, msg_txt, meme_b64 if settings["meme_enabled"] else None)
             return True, effective_text
 
         m_accept_friend = (
@@ -878,7 +928,7 @@ class CommandMixin:
                 action="accept",
                 arg=m_accept_friend.group(1).strip(),
             )
-            self._reply(event_ctx, msg_txt, meme_b64 if settings["meme_enabled"] else None)
+            await self._reply(event_ctx, msg_txt, meme_b64 if settings["meme_enabled"] else None)
             return True, effective_text
 
         m_friend_kw = (
@@ -894,12 +944,12 @@ class CommandMixin:
                 action="keywords",
                 arg=m_friend_kw.group(1).strip(),
             )
-            self._reply(event_ctx, msg_txt, meme_b64 if settings["meme_enabled"] else None)
+            await self._reply(event_ctx, msg_txt, meme_b64 if settings["meme_enabled"] else None)
             return True, effective_text
 
         # U-06: Disambiguate "点赞朋友圈" (no index) from Fish Pond "点赞" / "点赞鱼塘"
         if has_cmd_wake and cmd_body in ("点赞朋友圈", "赞朋友圈", "给朋友圈点赞"):
-            self._reply(
+            await self._reply(
                 event_ctx,
                 "如果要给刷到的微信好友朋友圈点赞，请带上编号：私聊发「大肥鱼 点赞朋友圈 1」；如果要给大肥鱼的鱼塘动态点赞，请发「大肥鱼 点赞鱼塘」或「大肥鱼 点赞」~",
             )
@@ -928,7 +978,7 @@ class CommandMixin:
                     m_id = 1
                 self._mark_state_dirty(immediate=True)
             resolved = self._resolve_meme_b64("得意")
-            self._reply(
+            await self._reply(
                 event_ctx,
                 f"算你有眼光，朋友圈动态 #{m_id} 收到你的赞啦（当前 {likes_cnt} 赞），心情 +3",
                 resolved[1] if resolved else None,
@@ -944,12 +994,12 @@ class CommandMixin:
             if reply_su:
                 bubbles = self._split_reply_bubbles(reply_su)
                 if len(bubbles) > 1:
-                    self._reply(event_ctx, bubbles[0], None)
+                    await self._reply(event_ctx, bubbles[0], None)
                     self._start_session_task(session_key, self._send_followup_bubbles(target_recv, bubbles[1:], send_meme, bot_uuid=bot_uuid))
                 else:
-                    self._reply(event_ctx, bubbles[0] if bubbles else reply_su, send_meme)
+                    await self._reply(event_ctx, bubbles[0] if bubbles else reply_su, send_meme)
             else:
-                self._reply(event_ctx, "这会儿还没配置好钥匙（DeepSeek API Key），或者正犯困呢，等会儿再找你唠")
+                await self._reply(event_ctx, "这会儿还没配置好钥匙（DeepSeek API Key），或者正犯困呢，等会儿再找你唠")
             return True, effective_text
 
         # 4. Mood panel command (dsh-feiyu-mood) + U-11 Intimacy Stage & Daily Schedule Summary
@@ -966,7 +1016,7 @@ class CommandMixin:
                     + (f"📅 {sched_line}\n" if sched_line else "")
                     + "（私聊发「大肥鱼 心情」可查看你与大肥鱼的个人八维情绪面板）"
                 )
-                self._reply(event_ctx, msg)
+                await self._reply(event_ctx, msg)
                 return True, effective_text
             u = self._get_user_state(sender_id)
             mood = int(u.get("mood", 70))
@@ -1012,7 +1062,7 @@ class CommandMixin:
             )
             if tl_lines:
                 msg += "\n\n🕒 最近情绪波动：\n" + "\n".join(tl_lines)
-            self._reply(event_ctx, msg)
+            await self._reply(event_ctx, msg)
             return True, effective_text
 
         # 5. Memory & Archive Consolidation commands (Group Archive in Group Chat vs Personal 8-Chapter Archive in Private Chat)
@@ -1036,9 +1086,9 @@ class CommandMixin:
                 if not is_group:
                     self._flush_memory_recall_cache(sender_id)
                 if is_group:
-                    self._reply(event_ctx, f"记进咱们群的群聊档案里啦：「{fact_to_add}」")
+                    await self._reply(event_ctx, f"记进咱们群的群聊档案里啦：「{fact_to_add}」")
                 else:
-                    self._reply(event_ctx, f"记下了记下了：「{fact_to_add}」，我记性好着呢")
+                    await self._reply(event_ctx, f"记下了记下了：「{fact_to_add}」，我记性好着呢")
                 return True, effective_text
 
         m_forget = (
@@ -1114,9 +1164,9 @@ class CommandMixin:
             if removed_cnt > 0:
                 if not is_group:
                     self._flush_memory_recall_cache(sender_id)
-                self._reply(event_ctx, f"好嘞，已经把包含「{kw}」的 {removed_cnt} 条相关记忆划掉啦~")
+                await self._reply(event_ctx, f"好嘞，已经把包含「{kw}」的 {removed_cnt} 条相关记忆划掉啦~")
             else:
-                self._reply(event_ctx, f"翻遍记忆本也没找到包含「{kw}」的记录呀（如果想全清空可用「大肥鱼 失忆」）")
+                await self._reply(event_ctx, f"翻遍记忆本也没找到包含「{kw}」的记录呀（如果想全清空可用「大肥鱼 失忆」）")
             return True, effective_text
 
         if has_cmd_wake and cmd_body in ("整理档案", "生成档案", "重整档案"):
@@ -1125,7 +1175,7 @@ class CommandMixin:
                     g = self._get_group_state(launcher_id)
                     g["facts"] = _dedup_facts_in_place(list(g.get("facts") or []))
                     self._mark_state_dirty(immediate=True)
-                self._reply(event_ctx, self._format_group_archive_card(launcher_id, g))
+                await self._reply(event_ctx, self._format_group_archive_card(launcher_id, g))
                 return True, effective_text
             api_key = self._get_config_str("deepseek_api_key", DEFAULT_API_KEY)
             base_url = self._get_config_str("deepseek_base_url", DEFAULT_BASE_URL).rstrip("/")
@@ -1136,16 +1186,16 @@ class CommandMixin:
                 model=model,
                 user_id=sender_id,
             )
-            self._reply(event_ctx, card_msg)
+            await self._reply(event_ctx, card_msg)
             return True, effective_text
 
         if (has_cmd_wake and cmd_body in ("记忆", "档案", "群记忆", "群档案")) or cmd_norm == "鱼的记忆":
             if is_group:
                 g = self._get_group_state(launcher_id)
-                self._reply(event_ctx, self._format_group_archive_card(launcher_id, g))
+                await self._reply(event_ctx, self._format_group_archive_card(launcher_id, g))
                 return True, effective_text
             u = self._get_user_state(sender_id)
-            self._reply(event_ctx, self._format_archive_card(u))
+            await self._reply(event_ctx, self._format_archive_card(u))
             return True, effective_text
 
         if has_cmd_wake and cmd_body == "失忆":
@@ -1157,9 +1207,9 @@ class CommandMixin:
                     self._state.get("users", {}).pop(sender_id, None)
                 self._mark_state_dirty(immediate=True)
             if is_group:
-                self._reply(event_ctx, "行，本群的群聊档案和刚才聊的话已经清空重置啦（大家的私聊记忆不受影响）")
+                await self._reply(event_ctx, "行，本群的群聊档案和刚才聊的话已经清空重置啦（大家的私聊记忆不受影响）")
             else:
-                self._reply(event_ctx, "行，关于你的长期档案、八章节记忆和刚才聊的话全都清空重置啦，咱们重新认识")
+                await self._reply(event_ctx, "行，关于你的长期档案、八章节记忆和刚才聊的话全都清空重置啦，咱们重新认识")
             return True, effective_text
 
         # 6. Token / Balance command (dsh-whale-widget)
@@ -1175,7 +1225,7 @@ class CommandMixin:
                 f"• 今日累计干饭：{stats.get('today_tokens', 0)} tokens\n"
                 f"• 历史总计干饭：{stats.get('total_tokens', 0)} tokens"
             )
-            self._reply(event_ctx, msg)
+            await self._reply(event_ctx, msg)
             return True, effective_text
 
         # 6.5 Diana 扩展：插话记录、表情库、音乐与搜索
@@ -1183,9 +1233,9 @@ class CommandMixin:
             if not is_group and not self._is_configured_owner(sender_id):
                 id_hint = self._owner_denied_id_hint(sender_id)
                 extra = f"\n{id_hint}" if id_hint else ""
-                self._reply(event_ctx, f"请在群内查看本群搭话记录；跨群记录仅主人私聊可查看{extra}")
+                await self._reply(event_ctx, f"请在群内查看本群搭话记录；跨群记录仅主人私聊可查看{extra}")
             else:
-                self._reply(event_ctx, df.format_interject_logs(
+                await self._reply(event_ctx, df.format_interject_logs(
                     self._state, bot_uuid=bot_uuid, group_id=launcher_id if is_group else None,
                 ))
             return True, effective_text
@@ -1193,7 +1243,7 @@ class CommandMixin:
         if has_cmd_wake and cmd_body in ("表情库", "偷图库"):
             stolen = self._stolen_memes
             if not stolen:
-                self._reply(event_ctx, "📦 自带 24 张官方表情包，目前偷图库里还没攒下群友的表情包呢，快发几张表情包喂给我！")
+                await self._reply(event_ctx, "📦 自带 24 张官方表情包，目前偷图库里还没攒下群友的表情包呢，快发几张表情包喂给我！")
                 return True, effective_text
             sample = random.choice(stolen)
             tags_summary = "、".join(
@@ -1205,7 +1255,7 @@ class CommandMixin:
                 f"• 最近偷图：{tags_summary}\n"
                 f"（下面随机甩一张从你们这儿偷学来的表情包！）"
             )
-            self._reply(event_ctx, msg, sample.get("b64"))
+            await self._reply(event_ctx, msg, sample.get("b64"))
             return True, effective_text
 
         # Diana Feature 7: Multi-library Music Player (Explicit command + Natural Language song requests + Random song)
@@ -1239,7 +1289,7 @@ class CommandMixin:
                 else:
                     song = await df.search_and_fetch_music(song_q)
             if not song:
-                self._reply(event_ctx, f"翻遍了网易云和 QQ 音乐都没搜到「{song_q}」，换个歌名或者加上歌手名再试试？")
+                await self._reply(event_ctx, f"翻遍了网易云和 QQ 音乐都没搜到「{song_q}」，换个歌名或者加上歌手名再试试？")
                 return True, effective_text
             target_recv = launcher_id if is_group else sender_id
             card_ok, audio_ok = await df.send_music_to_wechat(target_recv, song)
@@ -1258,13 +1308,13 @@ class CommandMixin:
                 + f"• 链接：{song.get('page_url')}\n"
                 + f"{audio_note}"
             )
-            self._reply(event_ctx, msg, None if card_ok else cover_b64)
+            await self._reply(event_ctx, msg, None if card_ok else cover_b64)
             return True, effective_text
 
         # 7. 当前对话重置
         if (has_cmd_wake and cmd_body in ("重置", "清除记忆", "重置对话")) or cmd_norm in ("清除记忆", "重置对话"):
             self._reset_session(session_key, doc_key)
-            self._reply(event_ctx, "行啦，刚才聊的这几句翻篇了！长期档案还留着呢（要彻底清空请发「大肥鱼 失忆」），想聊啥直说")
+            await self._reply(event_ctx, "行啦，刚才聊的这几句翻篇了！长期档案还留着呢（要彻底清空请发「大肥鱼 失忆」），想聊啥直说")
             return True, effective_text
 
         return False, effective_text
