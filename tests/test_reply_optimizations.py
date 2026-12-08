@@ -467,7 +467,7 @@ class ReplyOptimizationsTests(harness.ListenerHarness):
         self.assertIn("❤️已赞", digest)
         self.assertIn("👍2人(小明、小红)", digest)
         self.assertIn("💬1条", digest)
-        self.assertIn("└ 💬 老王：看着太香了吧！", digest)
+        self.assertIn("└ 💬 #1 老王：看着太香了吧！", digest)
 
         original_client = _REAL_ASYNC_CLIENT
         captured_payloads = []
@@ -1006,14 +1006,16 @@ class ReplyOptimizationsTests(harness.ListenerHarness):
         actions = await self.listener._check_and_interact_active_friends_moments(max_actions=3)
         self.assertEqual(actions, 2)
         self.assertEqual(len(mock_interact.await_args_list), 2)
-        first_call = mock_interact.await_args_list[0].args
-        second_call = mock_interact.await_args_list[1].args
-        self.assertEqual(first_call[0], "26000000000000001")
-        self.assertEqual(first_call[1], "comment")
-        self.assertTrue(first_call[2].startswith("回复 阿泽："))
-        self.assertEqual(second_call[0], "26000000000000002")
-        self.assertEqual(second_call[1], "comment")
-        self.assertTrue(second_call[2].startswith("回复 小美："))
+        first_call = mock_interact.await_args_list[0]
+        second_call = mock_interact.await_args_list[1]
+        self.assertEqual(first_call.args[0], "26000000000000001")
+        self.assertEqual(first_call.args[1], "comment")
+        self.assertFalse(first_call.args[2].startswith("回复 阿泽："))
+        self.assertEqual(first_call.kwargs.get("reply_comment_id"), "9001")
+        self.assertEqual(second_call.args[0], "26000000000000002")
+        self.assertEqual(second_call.args[1], "comment")
+        self.assertFalse(second_call.args[2].startswith("回复 小美："))
+        self.assertEqual(second_call.kwargs.get("reply_comment_id"), "9003")
 
         # Second scan must not duplicate replies
         mock_interact.reset_mock()

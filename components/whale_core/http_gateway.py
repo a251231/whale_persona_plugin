@@ -910,16 +910,27 @@ async def interact_wcf_moment(
     sns_id: str,
     action: str = "like",
     content: str = "",
+    reply_comment_id: str = "",
 ) -> tuple[bool, str, str]:
-    """Executes a native WeChat 4.1 Moments like or comment via WCF V4 Gateway (POST /api/interact_moment).
+    """Executes a native WeChat 4.x Moments like, comment, or threaded reply-to-comment
+    via WCF V4 Gateway (POST /api/interact_moment).
     Returns (ok, status_code, message).
     """
     sns_str = str(sns_id or "").strip()
-    if not re.match(r"^[1-9][0-9]{0,19}$", sns_str):
+    if not re.match(r"^[1-9][0-9]{0,19}$", sns_str) or int(sns_str) > 0xFFFFFFFFFFFFFFFF:
         return False, "invalid", "无效的朋友圈动态 ID"
     act = (action or "").strip().lower()
     if act not in ("like", "comment"):
         return False, "invalid", "不支持的互动动作"
+
+    reply_id_str = str(reply_comment_id or "").strip()
+    if reply_id_str:
+        if (
+            act != "comment"
+            or not re.match(r"^[1-9][0-9]{0,19}$", reply_id_str)
+            or int(reply_id_str) > 0xFFFFFFFFFFFFFFFF
+        ):
+            return False, "invalid", "无效的被回复评论 ID"
 
     if act == "comment":
         content_str = (content or "").strip()
@@ -933,12 +944,16 @@ async def interact_wcf_moment(
     if not _WCF_BREAKER.allow_request():
         return False, "error", "微信网关暂未连接或不支持朋友圈互动"
 
+    payload: dict[str, Any] = {"sns_id": sns_str, "action": act, "content": content_str}
+    if reply_id_str:
+        payload["reply_comment_id"] = reply_id_str
+
     wcf_to = _wcf_timeout(35.0)
     try:
         async with _borrow_client("wcf", timeout=wcf_to) as client:
             r = await client.post(
                 f"{WCF_GATEWAY_URL}/api/interact_moment",
-                json={"sns_id": sns_str, "action": act, "content": content_str},
+                json=payload,
                 timeout=wcf_to,
             )
             _WCF_BREAKER.record_success()
