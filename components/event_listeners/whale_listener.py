@@ -974,6 +974,7 @@ class WhaleListener(
                 mood_val = int(u_obj.get("mood", 78)) if isinstance(u_obj, dict) else 78
                 mode = self._settings_for(c_user, is_group=False).get("mode", "live") if c_user else "live"
 
+                has_native_cid = bool(c_id and re.fullmatch(r"[1-9][0-9]{0,19}", c_id))
                 reply_txt, used_tok = await df.generate_moment_reply_comment(
                     api_key,
                     base_url,
@@ -985,14 +986,19 @@ class WhaleListener(
                     mode=mode,
                     existing_comments=comments[: idx + 1],
                     mood=mood_val,
-                    include_reply_prefix=True,
+                    include_reply_prefix=not has_native_cid,
                 )
                 if used_tok:
                     await self._record_tokens_safe(used_tok)
                 if not reply_txt:
                     continue
 
-                ok_r, _, _ = await df.interact_wcf_moment(sns_id, "comment", reply_txt)
+                if has_native_cid:
+                    ok_r, _, _ = await df.interact_wcf_moment(
+                        sns_id, "comment", reply_txt, reply_comment_id=c_id
+                    )
+                else:
+                    ok_r, _, _ = await df.interact_wcf_moment(sns_id, "comment", reply_txt)
                 if ok_r:
                     rec_item = {
                         "sns_id": sns_id,
@@ -1000,6 +1006,7 @@ class WhaleListener(
                         "nick": c_nick,
                         "comment": c_text,
                         "reply": reply_txt,
+                        "reply_comment_id": c_id if has_native_cid else "",
                         "ts": now_sec,
                         "is_self": is_self,
                     }

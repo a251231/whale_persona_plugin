@@ -259,7 +259,7 @@ class CommandMixin:
 
         digest = df.format_wcf_moments_digest(rows, max_items=8)
         interact_tip = (
-            f"{replied_note}\n\n💡 可发「大肥鱼 点赞朋友圈 1」或「大肥鱼 评论朋友圈 1 [内容]」让我直接去微信朋友圈点赞/神评！"
+            f"{replied_note}\n\n💡 可发「大肥鱼 点赞朋友圈 1」、「大肥鱼 评论朋友圈 1 [内容]」或「大肥鱼 回复朋友圈 1 1 [内容]」让我直接去微信朋友圈点赞/评论/原生回复指定评论！"
         )
         res_default = self._resolve_meme_b64("偷看")
         default_meme_b64 = res_default[1] if res_default else None
@@ -304,8 +304,11 @@ class CommandMixin:
         action: str,
         index_num: int,
         custom_comment: str = "",
+        comment_index: int = 0,
     ) -> tuple[str, str | None]:
-        """Handles owner-only commands to like or comment on a real WeChat 4.1 Moment by index (#1~#8)."""
+        """Handles owner-only commands to like, comment, or natively reply to a specific comment
+        on a real WeChat 4.x Moment by index (#1~#8).
+        """
         if is_group:
             return "💡 群聊里不能直接操作真实微信朋友圈哦，请由主人在私聊中使用~", None
 
@@ -349,6 +352,67 @@ class CommandMixin:
             return f"⚠️ 给 #{index_num}「{nick}」点赞未成功（{msg or status_code}），请确认电脑微信已打开过朋友圈列表。", None
 
         comment_txt = (custom_comment or "").strip()
+        comments_list = target_row.get("comments") if isinstance(target_row.get("comments"), list) else []
+        if comment_index > 0:
+            if comment_index > len(comments_list):
+                return f"第 #{index_num} 条动态目前只有 {len(comments_list)} 条评论，请先发「大肥鱼 刷朋友圈」核对评论序号~", None
+            target_c = comments_list[comment_index - 1]
+            if not isinstance(target_c, dict):
+                return f"⚠️ 第 #{index_num} 条动态的评论 #{comment_index} 数据无效，请刷新后再试。", None
+            target_cid = str(target_c.get("comment_id") or "").strip()
+            target_cuser = str(target_c.get("username") or "").strip()
+            target_cnick = str(target_c.get("nickname") or target_cuser or "好友").strip()
+            target_ctext = re.sub(r"\s+", " ", str(target_c.get("content") or "").strip())
+            if not target_cid or not re.fullmatch(r"[1-9][0-9]{0,19}", target_cid):
+                return f"⚠️ 评论 #{comment_index} 缺少有效的微信评论 ID，无法发起原生嵌套回复。", None
+            if not comment_txt:
+                api_key = self._get_config_str("deepseek_api_key", DEFAULT_API_KEY)
+                base_url = self._get_config_str("deepseek_base_url", DEFAULT_BASE_URL).rstrip("/")
+                model = self._normalize_api_model(self._get_config_str("deepseek_model", DEFAULT_MODEL))
+                u = self._get_user_state(sender_id)
+                gen_txt, used_tok = await df.generate_moment_reply_comment(
+                    api_key,
+                    base_url,
+                    model,
+                    moment_content=m_content,
+                    commenter_name=target_cnick,
+                    comment_text=target_ctext or "[评论]",
+                    is_self_moment=bool(target_row.get("is_self")),
+                    mode=self._settings_for(sender_id)["mode"],
+                    existing_comments=comments_list[:comment_index],
+                    mood=int(u.get("mood", 75)),
+                    include_reply_prefix=False,
+                )
+                if used_tok:
+                    await self._record_tokens_safe(used_tok)
+                comment_txt = gen_txt.strip()
+            if not comment_txt:
+                return "⚠️ 暂时没能生成回评内容，你可以直接带上文字再试一次，例如：「大肥鱼 回复朋友圈 1 1 哈哈确实！」", None
+            ok, status_code, msg = await df.interact_wcf_moment(
+                sns_id, "comment", comment_txt, reply_comment_id=target_cid
+            )
+            if ok:
+                now_sec = int(time.time())
+                async with self._state_lock:
+                    rmap = self._state.setdefault("replied_moment_comments", {})
+                    rmap[f"{sns_id}:{target_cid}"] = {
+                        "sns_id": sns_id,
+                        "user": target_cuser,
+                        "nick": target_cnick,
+                        "comment": target_ctext,
+                        "reply": comment_txt,
+                        "reply_comment_id": target_cid,
+                        "ts": now_sec,
+                        "is_self": bool(target_row.get("is_self")),
+                    }
+                    self._mark_state_dirty()
+                res_meme = self._resolve_meme_b64("得意")
+                return (
+                    f"💬 已在微信朋友圈 #{index_num} 原生回复 #{comment_index}「{target_cnick}」的评论：\n「{comment_txt}」",
+                    res_meme[1] if res_meme else None,
+                )
+            return f"⚠️ 原生回复 #{index_num} 评论 #{comment_index}「{target_cnick}」未成功（{msg or status_code}），拟好的回复是：「{comment_txt}」", None
+
         if not comment_txt:
             api_key = self._get_config_str("deepseek_api_key", DEFAULT_API_KEY)
             base_url = self._get_config_str("deepseek_base_url", DEFAULT_BASE_URL).rstrip("/")
@@ -361,7 +425,7 @@ class CommandMixin:
                 author_name=nick,
                 moment_content=m_content,
                 mode=self._settings_for(sender_id)["mode"],
-                existing_comments=target_row.get("comments") if isinstance(target_row.get("comments"), list) else None,
+                existing_comments=comments_list or None,
                 mood=int(u.get("mood", 75)),
             )
             if used_tok:
@@ -884,6 +948,24 @@ class CommandMixin:
                 session_key=session_key,
                 action="like",
                 index_num=int(m_like_idx.group(1)),
+            )
+            await self._reply(event_ctx, msg_txt, meme_b64 if settings["meme_enabled"] else None)
+            return True, effective_text
+
+        m_reply_comment_idx = (
+            re.match(r"^(?:回复朋友圈|回评朋友圈|回复评论)\s+(\d+)\s+(\d+)(?:\s+(.+))?$", cmd_body)
+            if has_cmd_wake
+            else None
+        )
+        if m_reply_comment_idx:
+            msg_txt, meme_b64 = await self._handle_owner_moment_interaction_cmd(
+                is_group=is_group,
+                sender_id=sender_id,
+                session_key=session_key,
+                action="comment",
+                index_num=int(m_reply_comment_idx.group(1)),
+                comment_index=int(m_reply_comment_idx.group(2)),
+                custom_comment=(m_reply_comment_idx.group(3) or "").strip(),
             )
             await self._reply(event_ctx, msg_txt, meme_b64 if settings["meme_enabled"] else None)
             return True, effective_text

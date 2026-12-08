@@ -2,16 +2,16 @@
 
 <img src="../assets/memes/ganfan.jpg" width="120" style="border-radius: 50%;" alt="大肥鱼 Dafeiyu" />
 
-# 🐋 LangBot 大肥鱼插件 (`whale_persona_plugin` v0.5.7)
-**DeepSeek 鲸鱼娘「活人感全家桶」 × Diana 全能扩展 × 微信 4.1 V7 原生增强**
+# 🐋 LangBot 大肥鱼插件 (`whale_persona_plugin` v0.5.8)
+**DeepSeek 鲸鱼娘「活人感全家桶」 × Diana 全能扩展 × 微信 4.2 V7 原生增强**
 
-[![Version](https://img.shields.io/badge/version-v0.5.7-blue.svg)](../manifest.yaml)
+[![Version](https://img.shields.io/badge/version-v0.5.8-blue.svg)](../manifest.yaml)
 [![Release](https://img.shields.io/github/v/release/a251231/whale_persona_plugin?label=release&color=00B4D8)](https://github.com/a251231/whale_persona_plugin/releases)
 [![CI](https://github.com/a251231/whale_persona_plugin/actions/workflows/ci.yml/badge.svg)](https://github.com/a251231/whale_persona_plugin/actions/workflows/ci.yml)
 [![Python](https://img.shields.io/badge/python-3.10%2B-3776AB.svg)](../requirements.txt)
 [![LangBot](https://img.shields.io/badge/LangBot-Plugin%20v1-00B4D8.svg)](https://github.com/RockChinQ/LangBot)
 [![Model](https://img.shields.io/badge/DeepSeek-deepseek--flash-4D6BFE.svg)](https://api.deepseek.com)
-[![Tests](https://img.shields.io/badge/tests-308%20passed-brightgreen.svg)](../tests/)
+[![Tests](https://img.shields.io/badge/tests-310%20passed-brightgreen.svg)](../tests/)
 [![License](https://img.shields.io/badge/license-MIT-green.svg)](#-十许可证与致谢)
 
 [核心模块](#-一核心模块总览dsh-六大件--diana-扩展--微信-41-v7-原生增强) •

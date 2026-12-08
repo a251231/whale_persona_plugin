@@ -859,13 +859,14 @@ def format_wcf_moments_digest(rows: list[dict[str, Any]], max_items: int = 8) ->
         lines.append(main_line)
 
         if comments_list:
-            for c in comments_list[-2:]:
+            start_idx = max(0, len(comments_list) - 4)
+            for c_idx, c in enumerate(comments_list[start_idx:], start_idx + 1):
                 if not isinstance(c, dict):
                     continue
                 c_nick = str(c.get("nickname") or c.get("username") or "好友").strip() or "好友"
                 c_text = re.sub(r"\s+", " ", str(c.get("content") or "").strip())[:60]
                 if c_text:
-                    lines.append(f"   └ 💬 {c_nick}：{c_text}")
+                    lines.append(f"   └ 💬 #{c_idx} {c_nick}：{c_text}")
     return "\n".join(lines)
 
 
