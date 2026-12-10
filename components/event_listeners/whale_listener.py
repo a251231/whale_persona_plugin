@@ -929,22 +929,31 @@ class WhaleListener(
                         continue
 
                 c_id = str(c.get("comment_id") or "").strip()
+                legacy_key = f"{sns_id}:{c_user}:{c_ts}:{c_text[:24]}"
                 comment_key = (
                     f"{sns_id}:{c_id}"
                     if (c_id and c_id != "0")
-                    else f"{sns_id}:{c_user}:{c_ts}:{c_text[:24]}"
+                    else legacy_key
                 )
 
                 replied_map = self._state.get("replied_moment_comments") or {}
-                if comment_key in replied_map:
+                if comment_key in replied_map or legacy_key in replied_map:
                     continue
 
                 # Check if a later comment in the feed is already a bot reply to this comment
                 already_replied_in_feed = False
                 for later_c in comments[idx + 1 :]:
                     if isinstance(later_c, dict) and _is_bot_comment(later_c):
+                        later_rcid = str(later_c.get("reply_comment_id") or "").strip()
+                        if c_id and c_id != "0" and later_rcid and later_rcid != "0":
+                            if later_rcid == c_id:
+                                already_replied_in_feed = True
+                                break
+                            continue
                         later_txt = str(later_c.get("content") or "").strip()
-                        if (c_nick and c_nick in later_txt) or len(comments) <= 2:
+                        if (c_nick and c_nick in later_txt) or (
+                            not later_rcid and len(comments) <= 2
+                        ):
                             already_replied_in_feed = True
                             break
                 if already_replied_in_feed:
