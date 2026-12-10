@@ -44,6 +44,7 @@ class Phase123Harness(unittest.IsolatedAsyncioTestCase):
         obj._get_balance_str = AsyncMock(return_value="10")
         obj._async_post_group_turn_judge = AsyncMock()
         obj._async_post_turn_judge = AsyncMock()
+        obj._synthesize_and_send_voice = AsyncMock(return_value=False)
         obj._split_reply_bubbles = lambda text, **kwargs: [text]
         self.requests = []
         self.model_reply = "好的收到"
@@ -95,8 +96,9 @@ class Phase123Harness(unittest.IsolatedAsyncioTestCase):
         return ctx
 
     def last_payload(self):
-        self.assertTrue(self.requests, "未捕获到任何模型请求")
-        return json.loads(self.requests[-1].content.decode("utf-8"))
+        chat_reqs = [r for r in self.requests if r.url.path.endswith("/chat/completions")]
+        self.assertTrue(chat_reqs, "未捕获到任何模型请求")
+        return json.loads(chat_reqs[-1].content.decode("utf-8"))
 
     def reply_text(self, ctx):
         chain = ctx.event.reply_message_chain
