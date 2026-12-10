@@ -1191,7 +1191,7 @@ class CommandMixin:
                 if isinstance(entry, dict):
                     txt = " ".join(
                         str(entry.get(k) or "")
-                        for k in ("text", "content", "fact", "date", "at", "summary")
+                        for k in ("text", "content", "fact", "date", "at", "summary", "old", "replaced_by", "lesson")
                     )
                     if not txt.strip():
                         txt = json.dumps(entry, ensure_ascii=False)
@@ -1217,7 +1217,14 @@ class CommandMixin:
                             sender_imp["tags"] = kept_tags
                 else:
                     u = self._get_user_state(sender_id)
-                    for list_key in ("facts", "events", "stable_profile", "memories"):
+                    for list_key in (
+                        "facts",
+                        "events",
+                        "stable_profile",
+                        "memories",
+                        "superseded_facts",
+                        "interaction_lessons",
+                    ):
                         old_items = u.get(list_key)
                         if isinstance(old_items, list):
                             kept_items = [x for x in old_items if not _entry_contains_kw(x)]
@@ -1292,6 +1299,129 @@ class CommandMixin:
                 await self._reply(event_ctx, "行，本群的群聊档案和刚才聊的话已经清空重置啦（大家的私聊记忆不受影响）")
             else:
                 await self._reply(event_ctx, "行，关于你的长期档案、八章节记忆和刚才聊的话全都清空重置啦，咱们重新认识")
+            return True, effective_text
+
+        # 5.5 Scoped Lorebook commands (global / group:<id> / person:<id>)
+        if has_cmd_wake and (
+            cmd_body in ("词条", "词条列表", "世界书", "设定卡", "全局词条")
+            or cmd_body.startswith(("词条 ", "世界书 ", "设定卡 ", "全局词条 "))
+        ):
+            raw_lore_cmd = re.sub(
+                r"^(?:@[^\s\u2005]+[\s\u2005]*)*(?:大肥鱼|鲸鱼娘|小鲸鱼|鲸鱼人设)\s*",
+                "",
+                effective_text.strip(),
+            ).strip()
+            is_global_op = raw_lore_cmd.startswith("全局词条")
+            rest_lore = re.sub(r"^(?:全局词条|词条|世界书|设定卡)\s*", "", raw_lore_cmd).strip()
+            if rest_lore.startswith("全局"):
+                is_global_op = True
+                rest_lore = rest_lore[2:].strip()
+
+            local_scope = f"group:{launcher_id}" if is_group else f"person:{sender_id}"
+            target_scope = "global" if is_global_op else local_scope
+
+            if not rest_lore or rest_lore in ("列表", "查看", "清单"):
+                local_items = df.list_lorebook_entries(self._state, local_scope)
+                global_items = df.list_lorebook_entries(self._state, "global")
+                scope_label = "本群专属词条" if is_group else "当前私聊词条"
+                lines = [f"📖 大肥鱼设定卡（轻量世界书）"]
+                if local_items:
+                    lines.append(f"\n🔹 {scope_label}（{len(local_items)}/{df.LOREBOOK_MAX_ENTRIES_PER_SCOPE}）：")
+                    for idx_lb, item in enumerate(local_items[:12], 1):
+                        ks = "/".join(str(k) for k in (item.get("keys") or []))
+                        ex = [str(k) for k in (item.get("exclude_keys") or [])]
+                        ex_s = f"（排除: {'/'.join(ex)}）" if ex else ""
+                        lines.append(f"  {idx_lb}. [{ks}]{ex_s} → {item.get('content', '')}")
+                else:
+                    lines.append(f"\n🔹 {scope_label}：暂无")
+                if global_items:
+                    lines.append(f"\n🌐 全局公开词条（{len(global_items)}/{df.LOREBOOK_MAX_ENTRIES_PER_SCOPE}）：")
+                    for idx_lb, item in enumerate(global_items[:8], 1):
+                        ks = "/".join(str(k) for k in (item.get("keys") or []))
+                        lines.append(f"  {idx_lb}. [{ks}] → {item.get('content', '')}")
+                lines.append(
+                    "\n💡 用法：\n"
+                    "• 添加：「大肥鱼 词条 添加 词1/词2 = 设定内容」（词前加 ! 表示排除词）\n"
+                    "• 删除：「大肥鱼 词条 删除 <关键词>」\n"
+                    "• 主人私聊可用「大肥鱼 全局词条 添加/删除 ...」管理全局公开设定"
+                )
+                await self._reply(event_ctx, "\n".join(lines))
+                return True, effective_text
+
+            m_add = re.match(r"^(?:添加|新增|设置|写入)\s+(.+)$", rest_lore)
+            if m_add:
+                if is_global_op:
+                    if is_group:
+                        await self._reply(event_ctx, "全局公开词条仅限号主在私聊里修改哦~ 群内添加本群专属词条请直接发「大肥鱼 词条 添加 关键词 = 内容」。")
+                        return True, effective_text
+                    if not self._is_configured_owner(sender_id):
+                        id_hint = self._owner_denied_id_hint(sender_id)
+                        msg_deny = (
+                            f"管理全局词条仅限主人私聊可用，目前尚未配置 owner_ids。{id_hint}"
+                            if id_hint
+                            else "哼，全局世界书只有主人私聊能改哦~"
+                        )
+                        await self._reply(event_ctx, msg_deny)
+                        return True, effective_text
+                payload = m_add.group(1).strip()
+                m_sep = re.match(r"^([^=＝:：]+?)\s*[=＝:：]\s*(.+)$", payload)
+                if not m_sep:
+                    await self._reply(event_ctx, "格式差一点点：请发「大肥鱼 词条 添加 关键词1/关键词2 = 设定内容」")
+                    return True, effective_text
+                keys_list, excl_list = df.normalize_lorebook_keys(m_sep.group(1))
+                content_val = m_sep.group(2).strip()
+                async with self._state_lock:
+                    ok_lb, status_lb, entry_lb = df.add_lorebook_entry(
+                        self._state,
+                        target_scope,
+                        keys_list,
+                        content_val,
+                        exclude_keys=excl_list,
+                    )
+                    if ok_lb:
+                        self._mark_state_dirty(immediate=True)
+                if not ok_lb:
+                    await self._reply(event_ctx, f"没存上：{status_lb}")
+                    return True, effective_text
+                scope_cn = "全局公开词条" if is_global_op else ("本群词条" if is_group else "私聊词条")
+                act_cn = "更新" if status_lb == "updated" else "记下"
+                ks_show = "/".join(entry_lb.get("keys", [])) if isinstance(entry_lb, dict) else "/".join(keys_list)
+                await self._reply(
+                    event_ctx,
+                    f"好嘞，已{act_cn}到{scope_cn}：[{ks_show}] → {entry_lb.get('content', content_val) if isinstance(entry_lb, dict) else content_val}",
+                )
+                return True, effective_text
+
+            m_del = re.match(r"^(?:删除|移除|忘掉)\s+(.+)$", rest_lore)
+            if m_del:
+                if is_global_op:
+                    if is_group:
+                        await self._reply(event_ctx, "全局公开词条仅限号主在私聊里删除哦~")
+                        return True, effective_text
+                    if not self._is_configured_owner(sender_id):
+                        id_hint = self._owner_denied_id_hint(sender_id)
+                        msg_deny = (
+                            f"删除全局词条仅限主人私聊可用，目前尚未配置 owner_ids。{id_hint}"
+                            if id_hint
+                            else "哼，全局世界书只有主人私聊能删哦~"
+                        )
+                        await self._reply(event_ctx, msg_deny)
+                        return True, effective_text
+                kw_del = m_del.group(1).strip()
+                async with self._state_lock:
+                    cnt_del = df.remove_lorebook_entry(self._state, target_scope, kw_del)
+                    if cnt_del > 0:
+                        self._mark_state_dirty(immediate=True)
+                if cnt_del > 0:
+                    await self._reply(event_ctx, f"好嘞，已删除包含「{kw_del}」的 {cnt_del} 条设定卡~")
+                else:
+                    await self._reply(event_ctx, f"没找到包含「{kw_del}」的设定卡呀，发「大肥鱼 词条」可以查看全部")
+                return True, effective_text
+
+            await self._reply(
+                event_ctx,
+                "设定卡用法：「大肥鱼 词条 列表」|「大肥鱼 词条 添加 词1/词2 = 内容」|「大肥鱼 词条 删除 关键词」",
+            )
             return True, effective_text
 
         # 6. Token / Balance command (dsh-whale-widget)

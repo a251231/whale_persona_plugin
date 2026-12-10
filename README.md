@@ -2,16 +2,16 @@
 
 <img src="assets/memes/ganfan.jpg" width="120" style="border-radius: 50%;" alt="大肥鱼 Dafeiyu" />
 
-# 🐋 LangBot 大肥鱼插件 (`whale_persona_plugin` v0.5.10)
+# 🐋 LangBot 大肥鱼插件 (`whale_persona_plugin` v0.5.11)
 **DeepSeek 鲸鱼娘「活人感全家桶」 × Diana 全能扩展 × 微信 4.2 V7 原生增强**
 
-[![Version](https://img.shields.io/badge/version-v0.5.10-blue.svg)](manifest.yaml)
+[![Version](https://img.shields.io/badge/version-v0.5.11-blue.svg)](manifest.yaml)
 [![Release](https://img.shields.io/github/v/release/a251231/whale_persona_plugin?label=release&color=00B4D8)](https://github.com/a251231/whale_persona_plugin/releases)
 [![CI](https://github.com/a251231/whale_persona_plugin/actions/workflows/ci.yml/badge.svg)](https://github.com/a251231/whale_persona_plugin/actions/workflows/ci.yml)
 [![Python](https://img.shields.io/badge/python-3.10%2B-3776AB.svg)](requirements.txt)
 [![LangBot](https://img.shields.io/badge/LangBot-Plugin%20v1-00B4D8.svg)](https://github.com/RockChinQ/LangBot)
 [![Model](https://img.shields.io/badge/DeepSeek-deepseek--flash-4D6BFE.svg)](https://api.deepseek.com)
-[![Tests](https://img.shields.io/badge/tests-310%20passed-brightgreen.svg)](tests/)
+[![Tests](https://img.shields.io/badge/tests-325%20passed-brightgreen.svg)](tests/)
 [![License](https://img.shields.io/badge/license-MIT-green.svg)](#-十许可证与致谢)
 
 [核心模块](#-一核心模块总览dsh-六大件--diana-扩展--微信-41-v7-原生增强) •
@@ -38,7 +38,7 @@
 | :--- | :--- | :--- |
 | **1. 大肥鱼·微信活人版内核** | [wxzjss/dsh-whale-girl](https://github.com/wxzjss/dsh-whale-girl) + `@dafeifish` | **严禁使用 `（...）` / `*...*` 舞台剧动作旁白**；支持**单气泡为主（75%+）、受保护跨度安全双气泡 (`\|\|`/`（）`/`ww`/`hhh`/`233`) 拟真打字停顿**、**`<turn-context>` 尾段发前自检（含群聊约 20 字闲聊短反应约束）**、**防高频词与句首开头复读**、**炸毛赌气与哄好状态机**；去人设复读机化（日常 85% 自称「我」），粮仓数据按需触发。 |
 | **2. 鱼的心情 (`dsh-feiyu-mood`)** | [Yuuyuko-uu/dsh-feiyu-mood](https://github.com/Yuuyuko-uu/dsh-feiyu-mood) | 维护 `0~100` 心情值 + **八维情绪**（`开心`/`踏实`/`甜蜜`/`心疼`/`担心`/`难过`/`吃醋` 90 分钟半衰 + **只对事不对人的 `生气` 45 分钟快散**）+ **四分类情绪主角 `subject` 门控（聊第三人/闲聊归零不代伤）** + **三阶关系亲密度**，随时间自然平复。 |
-| **3. 鱼的记忆：私聊八章节档案 + 群聊独立建档 (`dsh-fish-memory`)** | [Yuuyuko-uu/dsh-fish-memory](https://github.com/Yuuyuko-uu/dsh-fish-memory) (`lib/生成档案.js`) + `WeChat 4.1 V7 Bridge` | **私聊**按用户独立建八章节长期档案，支持极性去重、**中文双字词与 2~4 字专名线索 + 多级排序 + 高频虚词组合过滤 + 短消息默认不回借上轮防串流 + 15 轮防重复注入 + 写库人称防主语反转（统一第三人称不写「你」）+ 记错以实时工具为准**；**开启白名单的群聊**按群独立建「群聊档」（记录群氛围、群共同梗、群事件与**群友印象标签 `member_impressions`**，绝不污染单人私聊档），接入微信内存 LRU 群成员昵称缓存自动扶正非好友真实昵称，并在群内**只读识别私聊熟人**。 |
+| **3. 鱼的记忆：私聊八章节档案 + 群聊独立建档 + 轻量世界书 (`dsh-fish-memory` / Lorebook)** | [Yuuyuko-uu/dsh-fish-memory](https://github.com/Yuuyuko-uu/dsh-fish-memory) (`lib/生成档案.js`) + `WeChat 4.1 V7 Bridge` | **私聊**按用户独立建八章节长期档案，支持极性去重、**Z 轴事实取代留痕（`superseded_facts`：新偏好自动覆盖旧偏好防打架，仅问起“以前/最早”时召回历史演变）+ E 轴第一人称相处经验（`interaction_lessons`）**、中文双字词与 2~4 字专名线索 + 多级排序 + 15 轮防重复注入 + 写库人称防主语反转；内置**三作用域轻量关键词世界书（`global` / `group` / `person`，支持 `!排除词`、1 层递归触发与 Tier-3 按需注入，绝不破坏 Prefix Cache 且严格隔离隐私）**；**开启白名单的群聊**按群独立建「群聊档」（群梗、群事件与 `member_impressions`），接入微信内存 LRU 群成员昵称缓存自动扶正非好友真实昵称，并在群内**只读识别私聊熟人**。 |
 | **4. 实时粮仓 (`dsh-whale-widget`)** | [MeteorNOX/DeepSeek-Balance-Whale-Widget](https://github.com/MeteorNOX/DeepSeek-Balance-Whale-Widget) | 实时调用 `GET /user/balance` 查询 DeepSeek 账户真实余额，统计上一口偷吃与今日累计消耗的 Token 饭量；日常闲聊按需唤醒，不机械背诵数字。 |
 | **5. 24张官方表情包 + 原生识图 + 偷图复用** | [yyh-001/dsh-meme](https://github.com/yyh-001/dsh-meme) + [SuInk/Diana](https://github.com/SuInk/Diana) | 内置 24 张大肥鱼官方表情包（带冷却门控与 15% 真随机门禁，发表情包必回）；基于 `deepseek-flash` 原生多模态看图（支持 GIF 动图三帧拼接看图，非多模态接口自动回退 `Qwen3-VL` 并按 SHA-256 缓存），**自动将见过的有趣表情包偷图入库打标复用**（GIF 原样发送为微信原生动画表情，聊天历史中表情包自动压缩为一句话短标注省 Token）。 |
 | **6. 微信双向真声语音 (`SenseVoiceSmall` + `DeepSeek Speech` + `SILK v3 TTS`)** | `FunAudioLLM/SenseVoiceSmall` + `DeepSeek /v1/tools` + `CosyVoice2 / Edge-TTS` | **听语音**：收到微信语音自动转写文字并识别笑声/叹气/哭腔等语气特征（未配硅基密钥时自动回退 DeepSeek `/v1/tools/asr`）；**发语音**：支持口令、自然语言及心情好时以微信原生语音气泡（Type 34）回复（支持 `CosyVoice2`、DeepSeek 官方 `stella` 音色 `/v1/tools/tts` 与 `Edge-TTS >= 7.3.1` 多重热备）。 |
@@ -85,7 +85,7 @@ whale_persona_plugin/
 │       ├── mood_memory.py                   # 八维情绪衰减、三阶亲密度、极性去重记忆召回与每日作息
 │       ├── commands.py                      # 统一前缀指令分发、严格主人鉴权与记忆/朋友圈/好友命令
 │       └── outbound.py                      # 统一出站气泡调度（拆分、表情包与 WCF/LangBot 投递）
-└── tests/                                   # 标准库 unittest 回归测试套件 (302 项用例)
+└── tests/                                   # 标准库 unittest 回归测试套件 (325 项用例)
 ```
 
 ---
@@ -179,9 +179,12 @@ whale_persona_plugin/
 | | `大肥鱼 朋友圈` | 查看大肥鱼内部鱼塘动态墙（空墙不会自动生成或外发） |
 | | `大肥鱼 点赞` | 为大肥鱼内部鱼塘最新一条动态点赞 |
 | **记忆维护** | `大肥鱼 记住 <内容>` | 手动向当前个人档案（私聊）或本群档案（群聊）写入一条长期记忆 |
-| | `大肥鱼 忘掉 <关键词>` | 按关键词精准删除当前个人档案（`facts` / `events` / `stable_profile` / `memories` / `archive`）或本群记忆与个人印象标签中的匹配条目（兼容 `忘记` / `删除记忆` / `忘掉记忆`） |
-| | `大肥鱼 整理档案` | 立即触发八章节长期档案去重与重整 |
+| | `大肥鱼 忘掉 <关键词>` | 按关键词精准删除当前个人档案（`facts` / `events` / `stable_profile` / `memories` / `archive` / `superseded_facts` / `interaction_lessons`）或本群记忆与个人印象标签中的匹配条目（兼容 `忘记` / `删除记忆` / `忘掉记忆`） |
+| | `大肥鱼 整理档案` | 立即触发八章节长期档案去重、取代归档与重整 |
 | | `大肥鱼 失忆` | 清空当前私聊用户或本群的全部长期记忆与短期上下文 |
+| **世界书词条** | `大肥鱼 词条`（或 `大肥鱼 词条 列表`） | 查看当前会话（本群或私聊）与全局公开设定卡列表 |
+| | `大肥鱼 词条 添加 <词1/词2[!排除词]> = <内容>` | 添加或更新当前群 / 当前私聊专属触发设定卡（支持 `!` 排除词与 1 层递归触发） |
+| | `大肥鱼 词条 删除 <关键词>` | 按关键词删除当前会话对应的世界书设定卡 |
 
 #### （2）会话级开关与人格切换（仅影响当前群或当前私聊）
 
@@ -213,6 +216,7 @@ whale_persona_plugin/
 | `大肥鱼 好友申请` | 查看网关近期收到的微信好友申请列表及处理状态 |
 | `大肥鱼 同意好友 <序号或申请ID>` | 手动通过指定序号或申请 ID 的好友请求并发送迎新问候 |
 | `大肥鱼 好友验证词 <关键词>` | 设置自动通过好友的验证消息关键词过滤（发送 `大肥鱼 好友验证词 清空` 恢复无限制） |
+| `大肥鱼 全局词条 添加 <词1/词2> = <内容>` | 添加或更新全局公开世界书设定卡（全群与私聊均可触发，仅主人私聊可增删；删除用 `大肥鱼 全局词条 删除 <关键词>`） |
 
 ---
 
@@ -257,7 +261,8 @@ whale_persona_plugin/
    - **私聊熟人只读识别**：群聊仅识别对方是否曾私聊过，并使用群内公开昵称和本群印象；群回复不读取个人事实、八章节档案或私聊心情。
 5. **参照 `@dafeifish` 的人设活人感与提示词架构六项深度优化**
    - **Prefix-Cache 友好型提示词分层与尾部近因强化**：固定人设、长期档案与群成员名单放最前，时段级粗粒度时间（不含分钟）居中，每分钟变化的精确时间与本轮核心微约束下沉至最后一条 `user` 消息尾部，兼顾 DeepSeek 前缀缓存命中率与长对话规则执行力。
-   - **全天持久化作息与菜单（`daily_schedule`）**：每日生成固定的起床时间、三餐、日常摸鱼活动与今日小插曲并跨日去重，按当前小时渐进披露并与鱼塘朋友圈联动，全天在不同私聊/群聊追问“在干嘛/吃了吗”口径完全一致。
+   - **全天持久化作息与有机生活事件表（`daily_schedule`）**：每日确定性生成起床时间、三餐、日常摸鱼活动、今日小插曲与带时间点的有机生活火花（`organic_sparks`）并跨 7 日去重，按小时边界渐进披露（保证同小时内 Tier-1 Prefix Cache 稳定），同时驱动主动找人（`<speak-up>` 自然起话头，严守未回复 2 次硬上限）与自动朋友圈（含约 18% 随机跳过 `moment_skip_today`，消除机械打卡感；手动发圈不受影响）。
+   - **私聊隐式聊天节奏适配（`style_pref`）**：在私聊侧通过本地 EMA 零开销统计对方回复长度与反问展开习惯（自动忽略纯表情/图片/语音占位符），累计 `>= 10` 轮且风格明显偏向短聊/长聊或少反问时，仅向 Tier-3 `<turn-context>` 注入轻量节奏微调提示，绝不篡改显式人格模式或会话设置。
    - **句首开场白与口癖双重防复读**：除冷却高频词与「本鱼」自称外，出站前通过 `_sanitize_reply_echo_and_catchphrases` 清洗复读用户首句与高频口头禅，并提取最近回复的句首开场前缀（2~6 字或单字起手词），严禁连续使用相同词或句式开头。
    - **具象人设小癖好按「被问到才用」结构自然流露**：内置原版大肥鱼的具象喜好、弱点与往事（最爱大白饭配流心溏心蛋、烤红薯、草莓牛奶；讨厌香菜和苦瓜；咸豆腐脑派；早起赖床、九九乘法表背到「六八四十八」易卡壳、怕打雷怕虫子、以前学做蛋炒饭炒糊过一次），仅在聊到相关话题时自然提起。
    - **诚实边界与未解析媒体/链接显式告知**：只提记录里真聊过的事，被指出记错爽快认怂，不许无法兑现的空头承诺；当图片未能加载或网页链接未解析出正文时，显式注入防瞎编提醒，老实说明没刷出来，绝不顺着网址字母脑补编造。

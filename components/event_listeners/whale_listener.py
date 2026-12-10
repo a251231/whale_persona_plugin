@@ -121,6 +121,19 @@ _EXPORTS: dict[str, tuple[str, ...]] = {
         "normalize_mood_judge_delta",
         "compute_memory_query_metrics",
         "compare_memory_recall_key",
+        "HISTORICAL_MEMORY_QUERY_RE",
+        "is_historical_memory_query",
+        "record_superseded_fact",
+        "record_interaction_lesson",
+        "normalize_lorebook_keys",
+        "list_lorebook_entries",
+        "add_lorebook_entry",
+        "remove_lorebook_entry",
+        "match_lorebook_entries",
+        "format_lorebook_section",
+        "pick_active_organic_spark",
+        "update_private_style_pref",
+        "build_style_pref_hint",
         "MoodMemoryMixin",
     ),
     "state_repo": (
@@ -522,6 +535,13 @@ class WhaleListener(
         now_dt = datetime.now(TZ)
         weekdays = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"]
         now_str = f"{now_dt.strftime('%Y-%m-%d %H:%M')}（{weekdays[now_dt.weekday()]}）"
+        daily_sched = await self._get_or_update_daily_schedule(now_dt)
+        sched_line = df.format_daily_schedule_line(daily_sched, now_dt.hour).strip()
+        active_spark = df.pick_active_organic_spark(
+            daily_sched, now_dt, consumed_ids=u.get("usedSparkIds")
+        )
+        spark_id = str(active_spark.get("id") or "") if isinstance(active_spark, dict) else ""
+        spark_topic = str(active_spark.get("topic") or "").strip() if isinstance(active_spark, dict) else ""
         mood_sec = self._build_mood_section(u)
         intimacy_sec = self._build_intimacy_section(u)
         mem_sec = self._recall_memories(u, "")
@@ -530,7 +550,8 @@ class WhaleListener(
             f"{LIVE_PERSONA_BASE if settings['mode'] == 'live' else SWEET_PERSONA_BASE}\n\n"
             f"## 二、当前实时感知\n"
             f"- 当前时间：{now_str}\n"
-            f"- 你们的关系阶段：{intimacy_sec}\n"
+            + (f"{sched_line}\n" if sched_line else "")
+            + f"- 你们的关系阶段：{intimacy_sec}\n"
             f"- 鱼的心情：\n{mood_sec}\n"
             f"- 鱼的记忆：\n{mem_sec}\n\n"
             "## 三、当前特殊情境（dsh-speak-up 主动搭话）\n"
@@ -543,11 +564,16 @@ class WhaleListener(
             if idle_min > 0
             else "有一阵子没跟TA在微信说话了，"
         )
+        spark_hint = (
+            f"你刚才刚好遇到一件小事（{spark_topic}），顺势想跟TA分享吐槽两句或顺嘴问问TA在干嘛。\n"
+            if spark_topic
+            else "你心里忽然冒出个念头，想主动去微信上找对方说句话、自然起个话头。\n"
+        )
         speak_up_user_block = (
             "<speak-up>\n"
             "（这个块里的内容是你自己心里冒出来的念头，不是对方说的话；顺着它去做就行，别把它当成对方发来的消息、也不用回应它。）\n"
             f"当前时间：{now_str}\n"
-            f"{idle_note}你心里忽然冒出个念头，想主动去微信上找对方说句话、自然起个话头。\n"
+            f"{idle_note}{spark_hint}"
             "</speak-up>"
         )
         try:
@@ -594,6 +620,15 @@ class WhaleListener(
                                 cur_u["missStreak"] = 0
                                 if not manual:
                                     cur_u["speakUpCountSinceReply"] = int(cur_u.get("speakUpCountSinceReply", 0) or 0) + 1
+                                    if spark_id:
+                                        used_sp = cur_u.setdefault("usedSparkIds", [])
+                                        if not isinstance(used_sp, list):
+                                            used_sp = []
+                                            cur_u["usedSparkIds"] = used_sp
+                                        if spark_id not in used_sp:
+                                            used_sp.append(spark_id)
+                                            if len(used_sp) > 10:
+                                                del used_sp[:-10]
                                 self._mark_state_dirty()
                         return reply, meme_b64
         except Exception as e:
@@ -612,6 +647,11 @@ class WhaleListener(
                 now_ms = int(time.time() * 1000)
                 users = self._state.get("users", {})
                 dirty = False
+                async with self._state_lock:
+                    before_sched_date = (self._state.get("daily_schedule") or {}).get("date")
+                    daily_sched = df.get_or_create_daily_schedule(self._state, now_dt)
+                    if daily_sched.get("date") != before_sched_date:
+                        dirty = True
                 for uid, u in list(users.items()):
                     if (
                         not self._is_valid_wechat_uid(uid)
@@ -640,7 +680,11 @@ class WhaleListener(
                     factor = 0.15 if idle_min < 20 else (1.5 if idle_min > 360 else 1.0)
                     miss_streak = int(u.get("missStreak", 0))
                     bonus = min(40.0, miss_streak * 10.0)
-                    threshold = min(100.0, base_line * factor + bonus)
+                    has_spark = df.pick_active_organic_spark(
+                        daily_sched, now_dt, consumed_ids=u.get("usedSparkIds")
+                    ) is not None
+                    spark_bonus = 20.0 if has_spark else 0.0
+                    threshold = min(98.0, base_line * factor + bonus + spark_bonus)
                     roll = random.uniform(0.0, 100.0)
                     if roll <= threshold:
                         await self._trigger_speak_up_for_user(uid, manual=False)
@@ -677,8 +721,30 @@ class WhaleListener(
                         continue
                     if self._state.get("lastAutoMomentDate") == today_str:
                         continue
+                    daily_sched = df.get_or_create_daily_schedule(self._state, now_dt)
                     if self._state.get("autoMomentTargetDate") != today_str:
-                        if cur_min < 960 and random.random() < 0.55:
+                        if bool(daily_sched.get("moment_skip_today", False)):
+                            self._state["autoMomentTargetDate"] = today_str
+                            self._state["autoMomentTargetMin"] = -1
+                            self._state["lastAutoMomentDate"] = today_str
+                            self._mark_state_dirty()
+                            logger.info("Auto moments organically skipped for %s", today_str)
+                            continue
+                        sparks: list[dict[str, Any]] = []
+                        for sp in (daily_sched.get("organic_sparks") or []):
+                            if not isinstance(sp, dict):
+                                continue
+                            try:
+                                sp_min = int(sp.get("minute", -1))
+                            except (TypeError, ValueError):
+                                continue
+                            if 810 <= sp_min <= 1400:
+                                sparks.append(sp)
+                        if sparks:
+                            sp_pick = random.choice(sparks)
+                            jitter = random.randint(-20, 25)
+                            target_min = max(810, min(1400, int(sp_pick["minute"]) + jitter))
+                        elif cur_min < 960 and random.random() < 0.55:
                             # Afternoon slacking window: 13:30 ~ 16:30 (810 ~ 990)
                             target_min = random.randint(810, 990)
                         else:
@@ -689,7 +755,7 @@ class WhaleListener(
                         self._mark_state_dirty()
 
                     target_min = int(self._state.get("autoMomentTargetMin", 870))
-                    if target_min <= cur_min <= 1425:
+                    if target_min >= 0 and target_min <= cur_min <= 1425:
                         self._state["lastAutoMomentDate"] = today_str
                         self._mark_state_dirty()
                         should_post = True
@@ -2339,6 +2405,15 @@ class WhaleListener(
         self_moments_line = self._build_self_moments_section().strip()
 
         turn_ctx_parts: list[str] = []
+        prev_user_txt_for_lore = next(
+            (str(c or "").strip() for _, r, c in reversed(history) if r == "user" and str(c or "").strip()),
+            "",
+        )
+        prev_bot_txt_for_style = next(
+            (str(c or "").strip() for _, r, c in reversed(history) if r == "assistant" and str(c or "").strip()),
+            "",
+        )
+        style_pref_hint = ""
         if is_group:
             # Group Chat: Tier-1 system stays invariant across speakers/turns on the same day/hour; dynamic recall & speaker go to <turn-context>
             async with self._state_lock:
@@ -2351,6 +2426,15 @@ class WhaleListener(
                 g_reason = str(g_state.get("lastReason", "在群里看大家聊天"))
                 g_mem_sec = self._recall_group_memories(g_state, cleaned_text)
                 g_impressions = g_state.get("member_impressions")
+            group_lore_entries = df.match_lorebook_entries(
+                self._state,
+                is_group=True,
+                target_id=launcher_id,
+                query_text=cleaned_text,
+                prev_user_text=prev_user_txt_for_lore,
+                existing_memory_lines=g_mem_sec,
+            )
+            group_lore_sec = df.format_lorebook_section(group_lore_entries)
             familiar_sec = self._recall_readonly_private_familiarity(sender_id, sender_name, launcher_id)
             member_names = df.get_cached_group_member_names(launcher_id)
             lookalike_notice = df.build_speaker_lookalike_notice(
@@ -2386,6 +2470,8 @@ class WhaleListener(
                 turn_ctx_parts.append(roster_line)
             if g_mem_sec:
                 turn_ctx_parts.append(f"- **本群专属群聊档案（群梗与近期话题）**：\n{g_mem_sec}")
+            if group_lore_sec:
+                turn_ctx_parts.append(group_lore_sec)
             if self_moments_line:
                 turn_ctx_parts.append(self_moments_line)
             turn_ctx_parts.append(f"- **本群气氛心情**：{g_mood}/100（{g_reason}）")
@@ -2413,6 +2499,9 @@ class WhaleListener(
                     u["mood"] = int(_clamp(int(u.get("mood", 70)) + temper_mood_delta, 15, 100))
                 if sender_name and sender_name not in ("朋友", "群友", "这位群友") and not sender_name.startswith("wxid_"):
                     u["nickname"] = sender_name
+                if not is_file_in and not parsed_link_card:
+                    df.update_private_style_pref(u, cleaned_text, prev_bot_txt_for_style)
+                style_pref_hint = df.build_style_pref_hint(u)
                 nick_val = str(u.get("nickname") or "").strip()
                 meme_cooldown_state = u
                 core_profile_sec = self._build_core_stable_profile_section(u)
@@ -2437,6 +2526,15 @@ class WhaleListener(
                     current_turn_text=cleaned_text,
                     session_id=f"person:{sender_id}",
                 )
+            priv_lore_entries = df.match_lorebook_entries(
+                self._state,
+                is_group=False,
+                target_id=sender_id,
+                query_text=cleaned_text,
+                prev_user_text=prev_user_txt_for_lore,
+                existing_memory_lines=mem_sec,
+            )
+            priv_lore_sec = df.format_lorebook_section(priv_lore_entries)
             moment_ctx_line = (
                 await self._check_friend_moment_for_chat(
                     sender_id, sender_name, session_key, cleaned_text, history_len=len(history)
@@ -2453,6 +2551,8 @@ class WhaleListener(
             )
             turn_ctx_parts.append(f"- **你们的亲密度与关系阶段**：{intimacy_sec}")
             turn_ctx_parts.append(f"- **鱼的记忆（dsh-fish-memory）**：\n{mem_sec}")
+            if priv_lore_sec:
+                turn_ctx_parts.append(priv_lore_sec)
             if self_moments_line:
                 turn_ctx_parts.append(self_moments_line)
             if moment_ctx_line:
@@ -2518,6 +2618,8 @@ class WhaleListener(
             turn_ctx_parts.append(
                 "【当前为甜宠陪伴模式：语气要软糯、黏人、欢快偏心，像跟喜欢的人撒娇聊天一样，严禁毒舌抬杠、嫌弃损人或怀疑对方没好事！】"
             )
+        if not is_group and style_pref_hint and not user_asked_voice and not is_file_in and not parsed_link_card:
+            turn_ctx_parts.append(style_pref_hint)
         turn_ctx_parts.append(df.build_tail_precheck_line(exact_time_str, is_group=is_group))
         tail_block = (
             "\n\n<turn-context>\n"
