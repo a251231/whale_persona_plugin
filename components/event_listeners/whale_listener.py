@@ -246,6 +246,7 @@ class WhaleListener(
         self._last_multi_bubble: dict[str, bool] = {}
         self._user_docs: dict[tuple[str, str, str], dict[str, Any]] = {}
         self._recent_memory_injections: dict[str, dict[str, Any]] = {}
+        self._cached_plugin_config: dict[str, str] = {}
 
     def _reset_session(self, session_key: str, doc_key: tuple[str, str, str]) -> None:
         for task in self._session_tasks.pop(session_key, set()):
@@ -268,6 +269,7 @@ class WhaleListener(
 
     async def initialize(self) -> None:
         await super().initialize()
+        self._sync_plugin_config_cache()
         contextvars.Context().run(asyncio.create_task, df.refresh_dynamic_bot_names())
         self._speak_up_task = contextvars.Context().run(
             asyncio.create_task,
@@ -867,6 +869,10 @@ class WhaleListener(
         model = self._normalize_api_model(self._get_config_str("deepseek_model", DEFAULT_MODEL))
 
         replied_results: list[dict[str, str]] = []
+        diag_candidates = 0
+        diag_gen_empty = 0
+        diag_interact_fail = 0
+        diag_last_err = "" if api_key else "missing_api_key"
 
         for row in rows:
             if not isinstance(row, dict) or len(replied_results) >= max_replies:
@@ -984,6 +990,7 @@ class WhaleListener(
                 mode = self._settings_for(c_user, is_group=False).get("mode", "live") if c_user else "live"
 
                 has_native_cid = bool(c_id and re.fullmatch(r"[1-9][0-9]{0,19}", c_id))
+                diag_candidates += 1
                 reply_txt, used_tok = await df.generate_moment_reply_comment(
                     api_key,
                     base_url,
@@ -1000,14 +1007,20 @@ class WhaleListener(
                 if used_tok:
                     await self._record_tokens_safe(used_tok)
                 if not reply_txt:
+                    diag_gen_empty += 1
+                    if not diag_last_err:
+                        diag_last_err = "empty_reply_from_llm"
                     continue
 
                 if has_native_cid:
-                    ok_r, _, _ = await df.interact_wcf_moment(
+                    ok_r, code_r, _ = await df.interact_wcf_moment(
                         sns_id, "comment", reply_txt, reply_comment_id=c_id
                     )
                 else:
-                    ok_r, _, _ = await df.interact_wcf_moment(sns_id, "comment", reply_txt)
+                    ok_r, code_r, _ = await df.interact_wcf_moment(sns_id, "comment", reply_txt)
+                if not ok_r:
+                    diag_interact_fail += 1
+                    diag_last_err = f"interact:{code_r}"
                 if ok_r:
                     rec_item = {
                         "sns_id": sns_id,
@@ -1039,6 +1052,20 @@ class WhaleListener(
                     if not is_self:
                         break
 
+        if diag_candidates > 0 or diag_last_err:
+            async with self._state_lock:
+                self._state["moments_diag"] = {
+                    "at": datetime.now(TZ).strftime("%m-%d %H:%M:%S"),
+                    "rows": len(rows),
+                    "api_key_set": bool(api_key),
+                    "model": model,
+                    "candidates": diag_candidates,
+                    "gen_empty": diag_gen_empty,
+                    "replied": len(replied_results),
+                    "interact_fail": diag_interact_fail,
+                    "last_err": diag_last_err,
+                }
+                self._mark_state_dirty()
         return replied_results
 
     async def _check_and_interact_active_friends_moments(self, *, max_actions: int = 2) -> int:
@@ -1095,10 +1122,12 @@ class WhaleListener(
         return actions_done
 
     async def _moments_auto_interact_loop(self) -> None:
-        """Background loop that periodically checks loaded Moments for 7-day active private chat friends."""
+        """Background loop that periodically checks loaded Moments for comment replies and 7-day active friends."""
         self._clear_ended_invocation()
+        first_run = True
         while True:
-            await asyncio.sleep(1080)
+            await asyncio.sleep(30 if first_run else 180)
+            first_run = False
             try:
                 self._clear_ended_invocation()
                 if not self._state.get("enabled", True) or not (
@@ -1113,7 +1142,7 @@ class WhaleListener(
             except asyncio.CancelledError:
                 raise
             except Exception as e:
-                logger.debug("Moments auto interact loop error: %s", e)
+                logger.warning("Moments auto interact loop error (%s): %s", type(e).__name__, e)
 
     async def _greet_newly_accepted_friend(
         self,
@@ -1417,6 +1446,7 @@ class WhaleListener(
             return
         if getattr(event_ctx.event, "reply_message_chain", None) is not None:
             return
+        self._sync_plugin_config_cache()
 
         target_bot_uuid = self._get_config_str("target_bot_uuid", DEFAULT_BOT_UUID)
         bot_uuid = await self._resolve_bot_uuid(event_ctx)
