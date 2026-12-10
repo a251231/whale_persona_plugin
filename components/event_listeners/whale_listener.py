@@ -195,6 +195,7 @@ _EXPORTS: dict[str, tuple[str, ...]] = {
         "NATURAL_SONG_QUERY_RE",
         "NON_SONG_WORDS",
         "CMD_WAKE_PREFIX_RE",
+        "MENU_TTL_SEC",
         "CommandMixin",
     ),
 }
@@ -259,6 +260,7 @@ class WhaleListener(
         self._last_multi_bubble: dict[str, bool] = {}
         self._user_docs: dict[tuple[str, str, str], dict[str, Any]] = {}
         self._recent_memory_injections: dict[str, dict[str, Any]] = {}
+        self._pending_menus: dict[tuple[str, str], dict[str, Any]] = {}
         self._cached_plugin_config: dict[str, str] = {}
 
     def _reset_session(self, session_key: str, doc_key: tuple[str, str, str]) -> None:
@@ -490,7 +492,7 @@ class WhaleListener(
             f"━━━━━━━━━━━━━━\n"
             f"{cleaned}\n"
             f"━━━━━━━━━━━━━━\n"
-            f"🖼️ 配图：[{moment_item['meme']}]  |  🤍 点赞：{moment_item['likes']}（发「大肥鱼 点赞」给她点赞涨心情）"
+            f"🖼️ 配图：[{moment_item['meme']}]（已提交同步至微信朋友圈）"
         )
         return card_text, meme_b64
 
@@ -1597,12 +1599,21 @@ class WhaleListener(
 
         target_id = launcher_id if is_group else sender_id
         prev_mode = self._settings_for(target_id, is_group=is_group).get("mode")
+        parsed_ctrl = ui.parse_control(cmd_norm)
         control = ui.handle_control(
             self._state, cmd_norm, is_group=is_group, target_id=target_id,
             sender_id=sender_id, owner_ids=self._get_config_str("owner_ids", DEFAULT_OWNER_IDS),
         )
         if control is not None:
             message, changed = control
+            ctrl_action = parsed_ctrl[0] if parsed_ctrl else ""
+            ctrl_scope = parsed_ctrl[3] if parsed_ctrl else ""
+            if ctrl_action == "help":
+                self._set_pending_menu(session_key, sender_id, "root")
+            elif ctrl_action in ("view", "advanced") or (changed and ctrl_scope != "global"):
+                self._set_pending_menu(session_key, sender_id, "settings")
+            else:
+                self._clear_pending_menu(session_key, sender_id)
             if changed:
                 new_mode = self._settings_for(target_id, is_group=is_group).get("mode")
                 if prev_mode != new_mode:
@@ -1614,6 +1625,26 @@ class WhaleListener(
                     self._group_repeat_tracker.pop(session_key, None)
             await self._reply(event_ctx, message)
             return
+
+        # Guided numeric menu step (per (session_key, sender_id), 60s TTL; non-numeric chat auto-exits)
+        if not quote_content and not self._is_top_module_command(cmd_norm):
+            menu_handled = await self._handle_pending_menu(
+                event_ctx,
+                is_group=is_group,
+                launcher_id=launcher_id,
+                sender_id=sender_id,
+                session_key=session_key,
+                doc_key=doc_key,
+                bot_uuid=bot_uuid,
+                raw_input=cmd_norm,
+            )
+            if menu_handled:
+                new_mode = self._settings_for(target_id, is_group=is_group).get("mode")
+                if prev_mode != new_mode:
+                    self._histories.pop(session_key, None)
+                    self._temper_state.pop((session_key, sender_id), None)
+                return
+
         settings = self._settings_for(target_id, is_group=is_group)
 
         # Group Chat Whitelist Gate (O(1) early short-circuit before network/image calls)
@@ -1628,7 +1659,7 @@ class WhaleListener(
                     await self._reply_group_no_at(
                         event_ctx,
                         launcher_id,
-                        "本群还没开启大肥鱼回应哦~ 发送「大肥鱼 开启」或「大肥鱼 设置」即可启用，发「大肥鱼 帮助」查看指令。",
+                        "本群还没开启大肥鱼回应哦~ 发送「大肥鱼 设置 开启」或「大肥鱼 帮助」即可引导开启。",
                     )
             return
 
@@ -1734,7 +1765,7 @@ class WhaleListener(
                 await self._reply_group_no_at(
                     event_ctx,
                     launcher_id,
-                    "行 我先闭麦潜水半小时，不主动插嘴了（有事直接喊「大肥鱼」，想彻底关插话可发「大肥鱼 关闭群搭话」）",
+                    "行 我先闭麦潜水半小时，不主动插嘴了（有事直接喊「大肥鱼」，想调安静档可发「大肥鱼 设置 安静」）",
                 )
                 return
 
@@ -2067,7 +2098,7 @@ class WhaleListener(
                         self._group_msg_buffers, session_key, sender_id, clean_for_buf, sender_name=sender_name
                     )
 
-        # Unified prefix parsing: 大肥鱼 / 鲸鱼娘 / 小鲸鱼 / 鲸鱼人设 + 子口令
+        # Unified 6-module prefix parsing: 大肥鱼 <模块> [动作]
         m_cmd_wake = CMD_WAKE_PREFIX_RE.match(cmd_norm)
         has_cmd_wake = bool(m_cmd_wake)
         cmd_body = (m_cmd_wake.group(1) if m_cmd_wake else cmd_norm).strip()
@@ -2578,20 +2609,7 @@ class WhaleListener(
             )
         )
 
-        # If user explicitly used "大肥鱼 搜索 <问题>" (or any wake prefix), pre-run parallel web search right away
-        if has_cmd_wake and cmd_body.startswith("搜索 "):
-            sq = re.sub(r"^搜索\s*", "", cmd_body).strip()
-            if sq:
-                search_res = await self._call_search_web_parallel([sq], api_key=api_key, base_url=base_url)
-                cleaned_text = (
-                    f"对方让你联网搜索：「{sq}」\n"
-                    f"【并行联网检索结果】：\n{search_res}\n\n"
-                    "请结合以上最新检索结果，用大肥鱼的活人口吻准确回答对方！"
-                )
-
-        user_asked_voice = df.is_voice_reply_requested(effective_text) or (
-            has_cmd_wake and cmd_body in ("说句话", "发语音", "来条语音")
-        )
+        user_asked_voice = df.is_voice_reply_requested(effective_text)
         if user_asked_voice:
             cleaned_text += (
                 "\n（注意：对方让你发语音条回复！本轮回复将直接合成为你的真声微信语音发送，"

@@ -106,7 +106,7 @@ class ReplyOptimizationsTests(harness.ListenerHarness):
     # 2. Group Interject History/Meme/Mode & Group Voice Follow-up
     # ------------------------------------------------------------------
     async def test_group_interject_passes_sweet_mode_and_records_history(self):
-        await self.ask("鲸鱼娘 甜宠版", group=True, room="room-A")
+        await self.ask("大肥鱼 设置 模式 甜宠", group=True, room="room-A")
         judge = self._patch(
             df,
             "evaluate_group_interject",
@@ -348,10 +348,10 @@ class ReplyOptimizationsTests(harness.ListenerHarness):
         self.model_reply = "阿强怎么天天在加班，老板给他发几个菜啊"
 
         # 1) Group chat must NEVER call fetch_wcf_moments
-        ctx_grp = await self.ask("大肥鱼 刷朋友圈", group=True, room="room-A", sender="wxid_owner")
+        ctx_grp = await self.ask("大肥鱼 朋友圈", group=True, room="room-A", sender="wxid_owner")
         mock_fetch.assert_not_awaited()
         grp_reply = "\n".join(getattr(c, "text", "") for c in (ctx_grp.event.reply_message_chain or []))
-        self.assertIn("鱼塘", grp_reply)
+        self.assertIn("私聊", grp_reply)
         self.assertNotIn("阿强", grp_reply)
 
         # 2) Non-owner in private chat when owner_ids is configured must NEVER call fetch_wcf_moments
@@ -359,17 +359,17 @@ class ReplyOptimizationsTests(harness.ListenerHarness):
         self.listener._get_config_str = lambda key, default: (
             "wxid_owner" if key == "owner_ids" else prior_cfg(key, default)
         )
-        ctx_stranger = await self.ask("大肥鱼 刷朋友圈", group=False, room="wxid_other", sender="wxid_other")
+        ctx_stranger = await self.ask("大肥鱼 朋友圈", group=False, room="wxid_other", sender="wxid_other")
         mock_fetch.assert_not_awaited()
         stranger_reply = "\n".join(getattr(c, "text", "") for c in (ctx_stranger.event.reply_message_chain or []))
-        self.assertIn("只有主人才能让我帮忙刷", stranger_reply)
+        self.assertIn("只有主人", stranger_reply)
         self.assertNotIn("阿强", stranger_reply)
 
         # 3) Owner in private chat calls fetch_wcf_moments and gets digest + Dafeiyu roast
-        ctx_owner = await self.ask("大肥鱼 刷朋友圈", group=False, room="wxid_owner", sender="wxid_owner")
+        ctx_owner = await self.ask("大肥鱼 朋友圈", group=False, room="wxid_owner", sender="wxid_owner")
         mock_fetch.assert_awaited_once_with(limit=8)
         owner_reply = "\n".join(getattr(c, "text", "") for c in (ctx_owner.event.reply_message_chain or []))
-        self.assertIn("刚刚帮你刷了最新微信朋友圈", owner_reply)
+        self.assertIn("最新微信朋友圈", owner_reply)
         self.assertIn("[13:20] 阿强：今天又在公司加班改需求 [附图×1]", owner_reply)
         self.assertIn("大肥鱼锐评", owner_reply)
         self.assertIn("阿强怎么天天在加班", owner_reply)
@@ -524,13 +524,13 @@ class ReplyOptimizationsTests(harness.ListenerHarness):
         self.model_reply = "海风看着好舒服，替我也多吹两口"
 
         # Non-owner cannot trigger native moment like
-        ctx_non = await self.ask("大肥鱼 点赞朋友圈 1", group=False, room="wxid_other", sender="wxid_other")
+        ctx_non = await self.ask("大肥鱼 朋友圈 赞 1", group=False, room="wxid_other", sender="wxid_other")
         mock_interact.assert_not_awaited()
         non_txt = "\n".join(getattr(c, "text", "") for c in (ctx_non.event.reply_message_chain or []))
         self.assertIn("只有主人", non_txt)
 
         # Owner likes #1
-        ctx_like = await self.ask("大肥鱼 点赞朋友圈 1", group=False, room="wxid_owner", sender="wxid_owner")
+        ctx_like = await self.ask("大肥鱼 朋友圈 赞 1", group=False, room="wxid_owner", sender="wxid_owner")
         mock_interact.assert_awaited_once_with("14800001111222233", "like")
         like_txt = "\n".join(getattr(c, "text", "") for c in (ctx_like.event.reply_message_chain or []))
         self.assertIn("小美", like_txt)
@@ -538,7 +538,7 @@ class ReplyOptimizationsTests(harness.ListenerHarness):
 
         # Owner comments on #1 with AI auto-generated comment
         mock_interact.reset_mock()
-        ctx_comm = await self.ask("大肥鱼 评论朋友圈 1", group=False, room="wxid_owner", sender="wxid_owner")
+        ctx_comm = await self.ask("大肥鱼 朋友圈 评 1", group=False, room="wxid_owner", sender="wxid_owner")
         mock_interact.assert_awaited_once_with(
             "14800001111222233", "comment", "海风看着好舒服，替我也多吹两口"
         )
@@ -672,7 +672,7 @@ class ReplyOptimizationsTests(harness.ListenerHarness):
         mock_proactive = self._patch(self.listener, "_send_proactive_wechat", AsyncMock(return_value=True))
 
         # 1. Owner sets verification keyword "大肥鱼"
-        ctx_kw = await self.ask("大肥鱼 好友验证词 大肥鱼", group=False, room="wxid_owner", sender="wxid_owner")
+        ctx_kw = await self.ask("大肥鱼 好友 验证词 大肥鱼", group=False, room="wxid_owner", sender="wxid_owner")
         kw_txt = "\n".join(getattr(c, "text", "") for c in (ctx_kw.event.reply_message_chain or []))
         self.assertIn("已设置好友申请验证关键词：大肥鱼", kw_txt)
         mock_set_cfg.assert_awaited_once_with(True, ["大肥鱼"])
@@ -689,7 +689,7 @@ class ReplyOptimizationsTests(harness.ListenerHarness):
         self.assertTrue(any("深海小星" in f for f in (u_new.get("facts") or [])))
 
         # 3. Owner views friend requests and manually accepts #2
-        ctx_list = await self.ask("大肥鱼 好友申请", group=False, room="wxid_owner", sender="wxid_owner")
+        ctx_list = await self.ask("大肥鱼 好友", group=False, room="wxid_owner", sender="wxid_owner")
         list_txt = "\n".join(getattr(c, "text", "") for c in (ctx_list.event.reply_message_chain or []))
         self.assertIn("深海小星", list_txt)
         self.assertIn("路人乙", list_txt)
@@ -706,7 +706,7 @@ class ReplyOptimizationsTests(harness.ListenerHarness):
             },
             "ok",
         )
-        ctx_acc = await self.ask("大肥鱼 同意好友 2", group=False, room="wxid_owner", sender="wxid_owner")
+        ctx_acc = await self.ask("大肥鱼 好友 同意 2", group=False, room="wxid_owner", sender="wxid_owner")
         acc_txt = "\n".join(getattr(c, "text", "") for c in (ctx_acc.event.reply_message_chain or []))
         mock_accept.assert_awaited_once_with(req_id_2)
         self.assertIn("已通过「路人乙」的好友申请", acc_txt)

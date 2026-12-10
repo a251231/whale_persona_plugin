@@ -218,11 +218,11 @@ class MemoryZEAxisTests(Phase123Harness):
         self.assertIn("已变更旧记录", card)
 
         # Forget command removes superseded_facts & interaction_lessons matching keyword
-        ctx_forget = await self.ask("大肥鱼 忘掉 美式", sender="wxid_ze", room="wxid_ze")
+        ctx_forget = await self.ask("大肥鱼 记忆 忘掉 美式", sender="wxid_ze", room="wxid_ze")
         self.assertIn("划掉", self.reply_text(ctx_forget))
         self.assertEqual(u["superseded_facts"], [])
 
-        ctx_forget2 = await self.ask("大肥鱼 忘掉 催睡觉", sender="wxid_ze", room="wxid_ze")
+        ctx_forget2 = await self.ask("大肥鱼 记忆 忘掉 催睡觉", sender="wxid_ze", room="wxid_ze")
         self.assertIn("划掉", self.reply_text(ctx_forget2))
         self.assertEqual(u["interaction_lessons"], [])
 
@@ -349,32 +349,32 @@ class LorebookTests(Phase123Harness):
         self.assertNotIn("PRIVATE-LORE-SENTINEL", moment_sys)
 
     async def test_lorebook_commands_and_global_owner_auth(self):
-        # Private user adds local lorebook entry
-        ctx_add = await self.ask("大肥鱼 词条 添加 猫咪/小橘/!狗 = 小橘是一只胖橘猫", sender="wxid_user1", room="wxid_user1")
-        self.assertIn("私聊词条", self.reply_text(ctx_add))
+        # Private user adds local triggered memory via unified "大肥鱼 记忆 记住 词=内容"
+        ctx_add = await self.ask("大肥鱼 记忆 记住 猫咪/小橘/!狗 = 小橘是一只胖橘猫", sender="wxid_user1", room="wxid_user1")
+        self.assertIn("私聊触发记忆", self.reply_text(ctx_add))
         self.assertEqual(len(df.list_lorebook_entries(self.listener._state, "person:wxid_user1")), 1)
 
-        # List shows it
-        ctx_list = await self.ask("大肥鱼 词条 列表", sender="wxid_user1", room="wxid_user1")
+        # Unified "大肥鱼 记忆" view shows it
+        ctx_list = await self.ask("大肥鱼 记忆", sender="wxid_user1", room="wxid_user1")
         self.assertIn("小橘是一只胖橘猫", self.reply_text(ctx_list))
 
         # Non-owner denied global add
-        ctx_deny = await self.ask("大肥鱼 全局词条 添加 暗号 = 秘密", sender="wxid_user1", room="wxid_user1")
+        ctx_deny = await self.ask("大肥鱼 记忆 记住 全局 暗号 = 秘密", sender="wxid_user1", room="wxid_user1")
         self.assertIn("主人", self.reply_text(ctx_deny))
         self.assertEqual(df.list_lorebook_entries(self.listener._state, "global"), [])
 
         # Owner in group denied global add
-        ctx_grp_deny = await self.ask("大肥鱼 全局词条 添加 暗号 = 秘密", group=True, room="room-A", sender="wxid_owner")
+        ctx_grp_deny = await self.ask("大肥鱼 记忆 记住 全局 暗号 = 秘密", group=True, room="room-A", sender="wxid_owner")
         self.assertIn("私聊", self.reply_text(ctx_grp_deny))
         self.assertEqual(df.list_lorebook_entries(self.listener._state, "global"), [])
 
         # Owner in private allowed global add & delete
-        ctx_ok = await self.ask("大肥鱼 全局词条 添加 珊瑚礁 = 大肥鱼老家在珊瑚礁", sender="wxid_owner", room="wxid_owner")
-        self.assertIn("全局公开词条", self.reply_text(ctx_ok))
+        ctx_ok = await self.ask("大肥鱼 记忆 记住 全局 珊瑚礁 = 大肥鱼老家在珊瑚礁", sender="wxid_owner", room="wxid_owner")
+        self.assertIn("全局公开记忆", self.reply_text(ctx_ok))
         self.assertEqual(len(df.list_lorebook_entries(self.listener._state, "global")), 1)
 
-        ctx_del = await self.ask("大肥鱼 全局词条 删除 珊瑚礁", sender="wxid_owner", room="wxid_owner")
-        self.assertIn("已删除", self.reply_text(ctx_del))
+        ctx_del = await self.ask("大肥鱼 记忆 忘掉 全局 珊瑚礁", sender="wxid_owner", room="wxid_owner")
+        self.assertIn("划掉", self.reply_text(ctx_del))
         self.assertEqual(df.list_lorebook_entries(self.listener._state, "global"), [])
 
 
@@ -433,7 +433,7 @@ class OrganicScheduleAndStylePrefTests(Phase123Harness):
         self.assertEqual(self.listener._state.get("autoMomentTargetMin"), -1)
 
         # Manual owner command still publishes regardless of moment_skip_today
-        ctx = await self.ask("大肥鱼 发朋友圈 今天想晒太阳", sender="wxid_owner", room="wxid_owner")
+        ctx = await self.ask("大肥鱼 朋友圈 发 今天想晒太阳", sender="wxid_owner", room="wxid_owner")
         self.listener._generate_and_post_moment.assert_awaited_once_with("今天想晒太阳")
         self.assertIn("测试动态", self.reply_text(ctx))
 

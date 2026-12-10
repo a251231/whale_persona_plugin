@@ -305,7 +305,7 @@ class MemoryCluesAndDedupTests(_MockBase):
 
         with patch.object(df, "resolve_user_display_name", AsyncMock(return_value="测试用户")):
             # Executing 记住 flushes _recent_memory_injections for wxid_test
-            await self.listener._handle_chat(_mk_ctx("小鲸鱼 记住 用户还喜欢哥伦比亚咖啡"), is_group=False)
+            await self.listener._handle_chat(_mk_ctx("大肥鱼 记忆 记住 用户还喜欢哥伦比亚咖啡"), is_group=False)
             self.assertNotIn("person:wxid_test", self.listener._recent_memory_injections)
 
             # Re-prime cache, then verify 忘掉 also flushes it immediately
@@ -315,7 +315,7 @@ class MemoryCluesAndDedupTests(_MockBase):
             self.assertIn("用户喜欢蓝山咖啡", r2)
             self.assertIn("person:wxid_test", self.listener._recent_memory_injections)
 
-            await self.listener._handle_chat(_mk_ctx("大肥鱼 忘掉 蓝山咖啡"), is_group=False)
+            await self.listener._handle_chat(_mk_ctx("大肥鱼 记忆 忘掉 蓝山咖啡"), is_group=False)
             self.assertNotIn("person:wxid_test", self.listener._recent_memory_injections)
 
 

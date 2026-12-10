@@ -129,8 +129,8 @@ class MomentsNativeReplyCommentTests(unittest.IsolatedAsyncioTestCase):
             launcher_type="person",
             launcher_id="wxid_owner",
             sender_id="wxid_owner",
-            text_message="大肥鱼 回复朋友圈 1 2 是海盗船那套",
-            message_chain=MessageChain([Plain(text="大肥鱼 回复朋友圈 1 2 是海盗船那套")]),
+            text_message="大肥鱼 朋友圈 回 1 2 是海盗船那套",
+            message_chain=MessageChain([Plain(text="大肥鱼 朋友圈 回 1 2 是海盗船那套")]),
             reply_message_chain=None,
             source_platform_object={},
         )

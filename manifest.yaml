@@ -4,13 +4,13 @@ metadata:
   author: "251231"
   name: whale_persona_plugin
   repository: https://github.com/a251231/whale_persona_plugin
-  version: 0.5.11
+  version: 0.6.0
   description:
-    en_US: DeepSeek Dafeiyu (Whale Girl) v0.5.11 Full Suite + Z/E-Axis Memory + Scoped Lorebook + Organic Schedule & Style Tuning + WeChat 4.2 Native Moments Bridge
-    zh_Hans: DeepSeek 大肥鱼（活人感全家桶 × Diana 全能版 v0.5.11：Z/E轴演进记忆/三作用域轻量世界书/有机生活事件表与私聊节奏微调/八维心情/24表情包看图+偷图/朋友圈免开窗实时读赞评与原生嵌套回评/好友申请自动通过/双向语音/全平台链接解析/35MB文件+OCR/多曲库点歌）
+    en_US: DeepSeek Dafeiyu (Whale Girl) v0.6.0 Full Suite — Unified 6-Module Commands + Guided Numeric Menus + Z/E-Axis Memory + Scoped Trigger Memory + Organic Schedule & WeChat 4.2 Native Moments Bridge
+    zh_Hans: DeepSeek 大肥鱼（活人感全家桶 × Diana 全能版 v0.6.0：极简6模块统一指令/60秒引导式数字菜单/Z+E轴演进记忆与精准触发记忆/有机作息与私聊节奏微调/八维心情/24表情包看图+偷图/朋友圈免开窗实时读赞评与原生嵌套回评/好友申请自动通过/双向语音/全平台链接解析/35MB文件+OCR/多曲库点歌）
   label:
-    en_US: Whale Girl Persona (Dafeiyu Full Suite v0.5.11)
-    zh_Hans: 🐋 大肥鱼（活人感全家桶 × Diana 全能版 v0.5.11）
+    en_US: Whale Girl Persona (Dafeiyu Full Suite v0.6.0)
+    zh_Hans: 🐋 大肥鱼（活人感全家桶 × Diana 全能版 v0.6.0）
   icon: assets/memes/ganfan.jpg
 spec:
   config:

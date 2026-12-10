@@ -1208,14 +1208,14 @@ def add_lorebook_entry(
 ) -> tuple[bool, str, dict[str, Any] | None]:
     """Adds or updates a scoped lorebook entry. Scope must be ``global``, ``group:<id>`` or ``person:<id>``."""
     if not (scope == "global" or scope.startswith("group:") or scope.startswith("person:")):
-        return False, "无效的词条作用域", None
+        return False, "无效的触发记忆作用域", None
     clean_keys = [k.strip()[:24] for k in (keys or []) if str(k or "").strip()]
     clean_excl = [k.strip()[:24] for k in (exclude_keys or []) if str(k or "").strip()]
     clean_content = re.sub(r"\s+", " ", (content or "").strip())[:LOREBOOK_MAX_CONTENT_LEN]
     if not clean_keys:
         return False, "至少需要提供一个触发关键词", None
     if len(clean_content) < 2:
-        return False, "词条内容太短啦，至少写 2 个字", None
+        return False, "内容太短啦，至少写 2 个字", None
 
     now_ms = int(time.time() * 1000)
     prio = int(_clamp(priority, 1, 100))
