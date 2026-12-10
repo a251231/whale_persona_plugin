@@ -60,6 +60,68 @@ _SECRETS_CACHE: dict[str, Any] = {
     "mtime": None,
     "data": {},
 }
+_RUNTIME_SECRET_KEYS: tuple[str, ...] = (
+    "deepseek_api_key",
+    "siliconflow_api_key",
+    "deepseek_base_url",
+    "deepseek_model",
+    "target_bot_uuid",
+    "owner_ids",
+)
+
+
+def _persist_local_secrets(updates: dict[str, str]) -> None:
+    """Atomically persists non-empty runtime config/secret keys to SECRETS_FILE (0o600)
+    so background loops survive LangBot invocation scoping and container restarts.
+    """
+    clean = {str(k): str(v).strip() for k, v in (updates or {}).items() if k in _RUNTIME_SECRET_KEYS and str(v or "").strip()}
+    if not clean:
+        return
+    current = _load_local_secrets()
+    merged = dict(current)
+    changed = False
+    for k, v in clean.items():
+        if merged.get(k) != v:
+            merged[k] = v
+            changed = True
+    if not changed:
+        return
+    target = SECRETS_FILE
+    if not target:
+        return
+    parent = os.path.dirname(target)
+    if parent and not os.path.isdir(parent):
+        return
+    tmp_path = f"{target}.tmp.{os.getpid()}"
+    try:
+        fd = os.open(tmp_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                json.dump(merged, f, ensure_ascii=False, indent=2)
+                f.flush()
+                try:
+                    os.fsync(f.fileno())
+                except OSError:
+                    pass
+        except Exception:
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
+            raise
+        os.replace(tmp_path, target)
+        try:
+            os.chmod(target, 0o600)
+        except OSError:
+            pass
+        _SECRETS_CACHE["ts"] = 0.0
+        _SECRETS_CACHE["data"] = dict(merged)
+    except Exception:
+        try:
+            if os.path.exists(tmp_path):
+                os.unlink(tmp_path)
+        except OSError:
+            pass
 
 
 def _load_local_secrets() -> dict[str, str]:
@@ -492,15 +554,50 @@ class StateRepoMixin:
         async with self._state_lock:
             return dict(self._record_tokens(used_tokens))
 
+    def _sync_plugin_config_cache(self) -> None:
+        """Captures non-empty plugin config from the active invocation into process memory
+        and SECRETS_FILE so background loops (Moments auto-reply, speak-up) always have credentials.
+        """
+        try:
+            self._clear_ended_invocation()
+            cfg = self.plugin.get_config() or {}
+        except Exception:
+            return
+        if not isinstance(cfg, dict) or not cfg:
+            return
+        cache = getattr(self, "_cached_plugin_config", None)
+        if not isinstance(cache, dict):
+            cache = {}
+            self._cached_plugin_config = cache
+        to_persist: dict[str, str] = {}
+        for k, raw_v in cfg.items():
+            val = str(raw_v or "").strip()
+            if val:
+                cache[str(k)] = val
+                if k in _RUNTIME_SECRET_KEYS:
+                    to_persist[str(k)] = val
+        if to_persist:
+            _persist_local_secrets(to_persist)
+
     def _get_config_str(self, key: str, default: str) -> str:
         try:
             self._clear_ended_invocation()
             cfg = self.plugin.get_config() or {}
             val = str(cfg.get(key, "") or "").strip()
             if val:
+                cache = getattr(self, "_cached_plugin_config", None)
+                if not isinstance(cache, dict):
+                    cache = {}
+                    self._cached_plugin_config = cache
+                cache[key] = val
+                if key in _RUNTIME_SECRET_KEYS:
+                    _persist_local_secrets({key: val})
                 return val
         except Exception:
             pass
+        cached_val = str((getattr(self, "_cached_plugin_config", None) or {}).get(key, "") or "").strip()
+        if cached_val:
+            return cached_val
         if default:
             return default
         return str(_load_local_secrets().get(key, "") or "").strip()

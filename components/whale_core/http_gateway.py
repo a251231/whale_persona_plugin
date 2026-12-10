@@ -965,10 +965,19 @@ async def interact_wcf_moment(
             res_obj = data.get("result") if isinstance(data.get("result"), dict) else {}
             code = str(res_obj.get("status") or data.get("code") or "")
             ok = (r.status_code == 200 and data.get("status") == 0) or code in ("completed", "already_liked")
+            if not ok:
+                logger.warning(
+                    "WCF interact_moment non-ok: http=%s sns_id=%s action=%s reply_cid=%s code=%s",
+                    r.status_code,
+                    sns_str,
+                    act,
+                    reply_id_str,
+                    code or data.get("status"),
+                )
             return ok, code or ("completed" if ok else "failed"), str(data.get("message") or "")
     except Exception as e:
         _WCF_BREAKER.record_failure(e)
-        logger.debug("WCF interact_moment skipped or unavailable: %s", e)
+        logger.warning("WCF interact_moment failed (%s): %s", type(e).__name__, e)
         return False, "error", "微信网关暂未连接或不支持朋友圈互动"
 
 

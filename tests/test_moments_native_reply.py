@@ -211,6 +211,17 @@ class MomentsNativeReplyCommentTests(unittest.IsolatedAsyncioTestCase):
         mock_int.assert_awaited_once_with(
             "15071900661966344762", "comment", "超好看的！", reply_comment_id="99"
         )
+        diag = self.listener._state.get("moments_diag") or {}
+        self.assertTrue(diag.get("api_key_set"))
+        self.assertEqual(diag.get("candidates"), 1)
+        self.assertEqual(diag.get("replied"), 1)
+
+    async def test_config_cache_survives_empty_background_invocation(self):
+        self.listener._sync_plugin_config_cache()
+        # Simulate background task where plugin.get_config() returns empty {}
+        self.listener.plugin = type("_EmptyP", (), {"config": {}, "get_config": lambda _s: {}})()
+        self.assertEqual(self.listener._get_config_str("deepseek_api_key", ""), "k-test")
+        self.assertEqual(self.listener._get_config_str("owner_ids", ""), "wxid_owner")
 
 
 if __name__ == "__main__":

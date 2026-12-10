@@ -1025,17 +1025,20 @@ async def generate_moment_reply_comment(
                         {"role": "user", "content": user_prompt},
                     ],
                     "temperature": 0.92,
-                    "max_tokens": 80,
+                    "max_tokens": 120,
                 },
                 timeout=20.0,
             )
             if r.status_code != 200:
+                logger.warning("generate_moment_reply_comment HTTP %s (model=%s)", r.status_code, model)
                 return "", 0
             data = r.json() if isinstance(r.json(), dict) else {}
             used_tokens = int((data.get("usage") or {}).get("total_tokens", 0) or 0)
             raw = str(((data.get("choices") or [{}])[0].get("message") or {}).get("content") or "").strip()
+            if not raw:
+                logger.warning("generate_moment_reply_comment returned empty content (model=%s)", model)
     except Exception as e:
-        logger.debug("generate_moment_reply_comment failed: %s", e)
+        logger.warning("generate_moment_reply_comment failed (%s): %s", type(e).__name__, e)
         return "", 0
 
     cleaned = raw.splitlines()[0].strip() if raw else ""
