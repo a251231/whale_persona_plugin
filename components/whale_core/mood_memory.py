@@ -34,6 +34,7 @@ __all__ = [
     "DAILY_BREAKFAST_POOL",
     "DAILY_DINNER_POOL",
     "DAILY_LUNCH_POOL",
+    "DAILY_ORGANIC_SPARK_POOL",
     "DAILY_SMALL_EVENT_POOL",
     "DAILY_WAKE_POOL",
     "DIMS",
@@ -41,6 +42,11 @@ __all__ = [
     "DIRECT_BOT_TAUNT_KEYWORDS",
     "GENERIC_TAUNT_KEYWORDS",
     "GROUP_MOOD_JUDGE_SYSTEM",
+    "HISTORICAL_MEMORY_QUERY_RE",
+    "LOREBOOK_MAX_CONTENT_LEN",
+    "LOREBOOK_MAX_ENTRIES_PER_SCOPE",
+    "LOREBOOK_MAX_INJECT_CHARS",
+    "LOREBOOK_MAX_INJECT_ITEMS",
     "MEMORY_STOP_BIGRAMS",
     "MEMORY_STOP_CHARS",
     "MOOD_DIMS",
@@ -52,16 +58,28 @@ __all__ = [
     "MoodMemoryMixin",
     "SERIOUS_MOMENT_KEYWORDS",
     "TAUNT_KEYWORDS",
+    "add_lorebook_entry",
+    "build_style_pref_hint",
     "check_and_update_temper_state",
     "compare_memory_recall_key",
     "compute_memory_query_metrics",
     "compute_memory_query_overlap",
     "format_daily_schedule_line",
+    "format_lorebook_section",
     "get_or_create_daily_schedule",
+    "is_historical_memory_query",
     "is_serious_or_sad_moment",
+    "list_lorebook_entries",
+    "match_lorebook_entries",
+    "normalize_lorebook_keys",
     "normalize_memory_owner_pronoun",
     "normalize_mood_judge_delta",
+    "pick_active_organic_spark",
+    "record_interaction_lesson",
+    "record_superseded_fact",
+    "remove_lorebook_entry",
     "strip_memory_query_noise",
+    "update_private_style_pref",
 ]
 
 
@@ -338,32 +356,127 @@ DAILY_SMALL_EVENT_POOL: tuple[str, ...] = (
     "定好了五分钟后的提醒闹钟，结果闹钟响的时候完全忘了要干嘛",
     "端热汤的时候小心翼翼走太空步，一滴都没洒出来",
 )
+DAILY_ORGANIC_SPARK_POOL: tuple[str, ...] = (
+    "刚泡了一杯蜜桃乌龙果茶，差点手抖洒在键盘边上",
+    "翻相册翻到一张之前存的搞笑猫咪动图，自己对着屏幕乐了半天",
+    "窗外飘过一朵长得超像大胖鲸鱼的云，盯了好一会儿",
+    "耳机里突然随机到一首以前超爱单曲循环的老歌，DNA 动了",
+    "刚才点外卖纠结了十分钟加不加煎蛋，最后还是给自己加了个双蛋",
+    "趴在桌前伸懒腰时不小心把小手办碰倒了，赶紧手忙脚乱扶起来",
+    "顺手整理收藏夹，发现存了二十多个“以后一定做”的甜品菜谱",
+    "便利店买的小布丁刚拆封盖子就撕得超完美，感觉今天手气在线",
+    "刚看到一个特别离谱的冷知识，满脑子都想找人分享吐槽一下",
+    "给小多肉浇完水发现它偷偷冒了个新芽，莫名有种当家长的成就感",
+    "刚才眯了一小会儿醒来恍惚以为天黑了，看眼表才过二十分钟",
+    "拆开新买的零食包装发现里面薯片居然全是完整大片，今天赚到了",
+    "突发奇想试着画了个抽象派小鲸鱼，画完自己都笑出了声",
+    "外面忽然起了一阵舒服的小风，窝在沙发里幸福感拉满",
+    "找东西翻箱倒柜半天，最后在最显眼的桌角一眼看见它",
+    "突然好想喝热乎乎的烤奶，心里已经开始默默盘算晚点喝啥了",
+)
+
+
+def _ensure_organic_schedule_fields(
+    sched: dict[str, Any],
+    recent_records: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """Deterministically populates ``moment_skip_today`` and ``organic_sparks`` for a daily schedule
+    using an isolated RNG seed so existing 6 schedule fields stay 100% unchanged and cache-stable.
+    """
+    today_str = str(sched.get("date") or "").strip()
+    if not today_str:
+        return sched
+    if "moment_skip_today" in sched and isinstance(sched.get("organic_sparks"), list):
+        return sched
+
+    org_rng = random.Random(f"dafeiyu-organic-{today_str}")
+    used_topics: set[str] = set()
+    for rec in recent_records:
+        for sp in (rec.get("organic_sparks") or []):
+            if isinstance(sp, dict) and sp.get("topic"):
+                used_topics.add(str(sp["topic"]))
+
+    if "moment_skip_today" not in sched:
+        # ~18% organic skip probability so auto-moments feels less like a rigid daily cron job
+        sched["moment_skip_today"] = org_rng.random() < 0.18
+
+    if not isinstance(sched.get("organic_sparks"), list):
+        spark_count = 2 if org_rng.random() < 0.65 else 1
+        windows = ((615, 975), (1110, 1350)) if spark_count == 2 else (org_rng.choice(((630, 960), (1120, 1340))),)
+        sparks: list[dict[str, Any]] = []
+        pool_candidates = [t for t in DAILY_ORGANIC_SPARK_POOL if t not in used_topics] or list(DAILY_ORGANIC_SPARK_POOL)
+        for idx, (lo_m, hi_m) in enumerate(windows, 1):
+            pick_topic = org_rng.choice(pool_candidates)
+            pool_candidates = [t for t in pool_candidates if t != pick_topic] or list(DAILY_ORGANIC_SPARK_POOL)
+            sparks.append(
+                {
+                    "id": f"{today_str}-s{idx}",
+                    "minute": org_rng.randint(lo_m, hi_m),
+                    "topic": pick_topic,
+                }
+            )
+        sched["organic_sparks"] = sparks
+    return sched
+
+
+def pick_active_organic_spark(
+    schedule: dict[str, Any] | None,
+    now_dt: datetime | None = None,
+    *,
+    consumed_ids: Any = None,
+    window_min: int = 90,
+) -> dict[str, Any] | None:
+    """Returns an unconsumed organic life spark whose trigger minute has recently passed."""
+    if not isinstance(schedule, dict):
+        return None
+    sparks = schedule.get("organic_sparks")
+    if not isinstance(sparks, list) or not sparks:
+        return None
+    dt = now_dt or datetime.now(TZ)
+    cur_min = dt.hour * 60 + dt.minute
+    consumed = {str(x) for x in (consumed_ids or []) if x}
+    for sp in sparks:
+        if not isinstance(sp, dict):
+            continue
+        sp_id = str(sp.get("id") or "")
+        sp_topic = str(sp.get("topic") or "").strip()
+        try:
+            sp_min = int(sp.get("minute", -1))
+        except (TypeError, ValueError):
+            continue
+        if not sp_id or not sp_topic or sp_id in consumed:
+            continue
+        if 0 <= (cur_min - sp_min) <= window_min:
+            return sp
+    return None
 
 
 def get_or_create_daily_schedule(
     state: dict[str, Any],
     now_dt: datetime | None = None,
-) -> dict[str, str]:
-    """Returns today's persistent Dafeiyu daily schedule from `state['daily_schedule']`.
+) -> dict[str, Any]:
+    """Returns today's persistent Dafeiyu daily schedule from ``state['daily_schedule']``.
     Generates a new one if today's date does not match, avoiding choices from the past 7 days.
     """
     dt = now_dt or datetime.now(TZ)
     today_str = dt.strftime("%Y-%m-%d")
-    cur = state.get("daily_schedule")
-    if isinstance(cur, dict) and cur.get("date") == today_str and cur.get("lunch"):
-        return cur
-
     history_list = state.setdefault("daily_schedule_history", [])
     if not isinstance(history_list, list):
         history_list = []
         state["daily_schedule_history"] = history_list
+    recent_records = [h for h in history_list[-7:] if isinstance(h, dict)]
+
+    cur = state.get("daily_schedule")
+    if isinstance(cur, dict) and cur.get("date") == today_str and cur.get("lunch"):
+        return _ensure_organic_schedule_fields(cur, recent_records)
+
     if isinstance(cur, dict) and cur.get("date") and cur.get("date") != today_str:
         if not any(isinstance(h, dict) and h.get("date") == cur.get("date") for h in history_list):
             history_list.append(dict(cur))
         if len(history_list) > 7:
             del history_list[:-7]
+        recent_records = [h for h in history_list[-7:] if isinstance(h, dict)]
 
-    recent_records = [h for h in history_list[-7:] if isinstance(h, dict)]
     if isinstance(cur, dict):
         recent_records.append(cur)
 
@@ -374,7 +487,7 @@ def get_or_create_daily_schedule(
         choices = [x for x in pool if x not in used_vals] or list(pool)
         return rng.choice(choices)
 
-    sched = {
+    sched: dict[str, Any] = {
         "date": today_str,
         "wake": _pick(DAILY_WAKE_POOL, "wake"),
         "breakfast": _pick(DAILY_BREAKFAST_POOL, "breakfast"),
@@ -383,12 +496,15 @@ def get_or_create_daily_schedule(
         "activity": _pick(DAILY_ACTIVITY_POOL, "activity"),
         "small_event": _pick(DAILY_SMALL_EVENT_POOL, "small_event"),
     }
+    _ensure_organic_schedule_fields(sched, recent_records)
     state["daily_schedule"] = sched
     return sched
 
 
-def format_daily_schedule_line(schedule: dict[str, str], hour: int) -> str:
-    """Formats today's schedule into a cache-friendly prompt line (only revealed up to the current time of day)."""
+def format_daily_schedule_line(schedule: dict[str, Any], hour: int) -> str:
+    """Formats today's schedule into a cache-friendly prompt line (only revealed by hour boundary
+    so Tier-1 system prompt stays invariant within the same hour).
+    """
     if not isinstance(schedule, dict) or not schedule:
         return ""
     parts = [f"起床：{schedule.get('wake', '')}"]
@@ -401,6 +517,21 @@ def format_daily_schedule_line(schedule: dict[str, str], hour: int) -> str:
     parts.append(f"今日日常：{schedule.get('activity', '')}")
     if hour >= 12 and schedule.get("small_event"):
         parts.append(f"今日小插曲：{schedule.get('small_event', '')}")
+    sparks = schedule.get("organic_sparks")
+    if isinstance(sparks, list):
+        revealed_sparks: list[str] = []
+        for sp in sparks:
+            if not isinstance(sp, dict):
+                continue
+            sp_topic = str(sp.get("topic") or "").strip()
+            try:
+                sp_min = int(sp.get("minute", 9999))
+            except (TypeError, ValueError):
+                continue
+            if sp_topic and (sp_min // 60) <= hour:
+                revealed_sparks.append(sp_topic)
+        if revealed_sparks:
+            parts.append(f"刚才的小事：{revealed_sparks[-1]}")
     return (
         "- **今日状态与日程（别人问你在干嘛、吃了吗、今天过得怎么样时按此回答，保持全天前后一致；没问时不必主动背诵）**："
         + "；".join(p for p in parts if p)
@@ -621,7 +752,7 @@ ARCHIVE_CHAPTERS: dict[str, str] = {
 }
 MOOD_JUDGE_SYSTEM = """你是「大肥鱼」（用户的赛博伴侣）。下面给你刚刚发生的一轮私聊微信对话（按真实先后顺序：对方先说、你后回），请判断这一轮里你的心情和八维情绪发生了怎样的变化（既包括对方的话怎么影响你，也包括你自己这轮念叨、顶嘴、心疼或得意的情绪），同时判断是否有需要长期记住（一周后依然有用）的关于用户的事实或双方约定。
 只输出一个合法的 JSON 对象，不要 markdown 代码块，不要任何多余文字：
-{"moodDelta":0,"subject":"owner","dims":{"happy":0,"calm":0,"sweet":0,"heartache":0,"worry":0,"sad":0,"jealous":0,"angry":0},"reason":"","confidence":80,"memory_fact":"","memory_event":""}
+{"moodDelta":0,"subject":"owner","dims":{"happy":0,"calm":0,"sweet":0,"heartache":0,"worry":0,"sad":0,"jealous":0,"angry":0},"reason":"","confidence":80,"memory_fact":"","memory_event":"","superseded_old":"","interaction_lesson":""}
 
 规则：
 1. 对方累/困/烦/卡住/加班/没吃好/熬夜/受委屈/不舒服 → heartache(心疼)和worry(担心)增加(+2~+6)，moodDelta为负，按轻重分档：
@@ -640,7 +771,9 @@ MOOD_JUDGE_SYSTEM = """你是「大肥鱼」（用户的赛博伴侣）。下面
 5. 生气(angry)只对「事」不对「人」：事情卡住、白忙一场、反复报错、被人无理顶撞（那个人不是对方）、或替对方打抱不平（对方被欺负/受委屈时，heartache和angry可同时涨 +2~+8）时可增加(+2~+10)；绝对禁止因为对方本人（撒娇、闹脾气、说重话、熬夜）判成angry！angry不单独拉低moodDelta。
 6. reason 用一句简短过去式中文描述：「对方…，我当时…」（如「对方大半夜还没睡跑来喊我，我当时嘴上嫌烦心里有点挂心」），不要用现在时。
 7. memory_fact：严格按【唯一的尺子：「过了一个星期再看，这条还有用吗？」】判断！只收用户长期稳定的个人事实/性格/喜好/病史/习惯/双方定下的规矩称呼（**必须用第三人称「对方」或「TA」写一句简短事实，严禁把用户写成「你」——注入记忆段里的「你」指代大肥鱼自己，写「你」会导致主语反转**）；**凡是对方主动告诉你的名字、昵称、小名或希望你对TA的称呼，必须优先提取记入 memory_fact**；严禁把大肥鱼自己的设定或口头禅（如爱吃大白饭、偷吃token、流线型身材、怕打雷虫子、讨厌香菜等）写进用户的 memory_fact 里，也不要给用户乱贴负面标签；某天吃了啥、几点睡、助手单方面的猜测劝说一律不收，填 ""。
-8. memory_event：如果这轮发生了今天值得一提的具体事件/转折，用第三人称「对方」/「TA」（严禁用「你」指代用户）写一句简短事件；日常普通闲聊问候一律填 ""。"""
+8. memory_event：如果这轮发生了今天值得一提的具体事件/转折，用第三人称「对方」/「TA」（严禁用「你」指代用户）写一句简短事件；日常普通闲聊问候一律填 ""。
+9. superseded_old（Z轴事实取代）：仅当本轮的新 memory_fact 明确推翻或变更了用户此前的旧习惯/旧偏好/旧状态（如“以前喝美式，现在改喝拿铁”“换了新工作/搬家了”）时，填写被推翻的那条旧状态简短描述（用第三人称「对方」/「TA」）；没有发生变更一律填 ""。
+10. interaction_lesson（E轴相处经验）：仅当本轮互动里出现了明确的沟通分寸、雷区或特别受用的哄法/说话方式（如「对方加班吐槽时别上来先抬杠，先顺着夸再逗会更开心」），用大肥鱼第一人称视角写一句 ≤45 字的相处经验；客观事实不要写在这里，普通闲聊一律填 ""。"""
 MOOD_JUDGE_SYSTEM_PROMPT = MOOD_JUDGE_SYSTEM
 
 _MOOD_SUBJECT_ALIASES: dict[str, str] = {
@@ -741,6 +874,7 @@ ARCHIVE_CONSOLIDATE_SYSTEM = """你是长期记忆档案整理员（Yuuyuko-uu/d
 每行严格输出一条：
 章节编号|日期|一句话
 
+- 如果本轮整理中发现某条新事实明确推翻了旧偏好/旧状态（例如旧的喝美式被新的改喝拿铁替代），除了在对应章节保留最新条目外，可额外附一行：`取代|旧偏好一句话|新偏好一句话`，用于留存历史演变记录。
 - 严禁用「你」指代用户（注入段里的「你」指代大肥鱼自己，写「你」会导致主语反转），统一用第三人称「对方」/「TA」（也不要用「我」），引号里可保留原话。
 - 不要输出任何解释、标题或代码块。如果没有任何有效长期事实，只输出：无"""
 _NEGATION_POLARITY_RE = re.compile(r"(?:不喜欢|不爱|不想|不能|不要|不会|不吃|不喝|没有|讨厌|反感|不|没|无|忌|戒|别)")
@@ -865,6 +999,457 @@ def _dedup_facts_in_place(facts_list: list[str]) -> list[str]:
     for item in facts_list:
         _add_dedup_fact(out, item, max_len=25)
     return out
+
+
+HISTORICAL_MEMORY_QUERY_RE = re.compile(
+    r"(?:以前|之前|最早|从前|当初|刚认识|原来喜欢|原来喝|原来吃|原本|曾经|那时候|过去|以前是不是|最早是)"
+)
+
+
+def is_historical_memory_query(text: str) -> bool:
+    """Returns True when the user explicitly asks about past/superseded preferences or history."""
+    s = strip_memory_query_noise(text)
+    return bool(s and HISTORICAL_MEMORY_QUERY_RE.search(s))
+
+
+def _strip_date_prefix(text: str) -> str:
+    return re.sub(r"^\[[^\]]+\]\s*", "", (text or "").strip()).strip()
+
+
+def record_superseded_fact(
+    u: dict[str, Any],
+    old_fact: str,
+    replaced_by: str,
+    date_str: str = "",
+    *,
+    max_len: int = 15,
+) -> bool:
+    """Records a Z-axis superseded fact into ``u['superseded_facts']`` and removes the stale copy
+    from ``u['facts']`` (without touching ``stable_profile``) so old & new preferences never clash
+    during regular recall while remaining queryable when the user asks about past history.
+    """
+    old_clean = _strip_date_prefix(old_fact)[:80]
+    new_clean = _strip_date_prefix(replaced_by)[:80]
+    if not old_clean or not new_clean or old_clean == "无" or new_clean == "无":
+        return False
+    if len(old_clean) < 3 or len(new_clean) < 3:
+        return False
+    if _fact_similarity(old_clean, new_clean) >= 0.92 and _has_negation_polarity(old_clean) == _has_negation_polarity(new_clean):
+        return False
+
+    d_str = (date_str or datetime.now(TZ).strftime("%Y-%m-%d")).strip()
+    sup_list = u.setdefault("superseded_facts", [])
+    if not isinstance(sup_list, list):
+        sup_list = []
+        u["superseded_facts"] = sup_list
+
+    updated = False
+    for idx, item in enumerate(sup_list):
+        if not isinstance(item, dict):
+            continue
+        ex_old = _strip_date_prefix(str(item.get("old") or ""))
+        if ex_old and _fact_similarity(ex_old, old_clean) >= 0.82:
+            sup_list[idx] = {
+                "old": old_clean if len(old_clean) >= len(ex_old) else ex_old,
+                "replaced_by": new_clean,
+                "date": d_str,
+            }
+            updated = True
+            break
+    if not updated:
+        sup_list.append({"old": old_clean, "replaced_by": new_clean, "date": d_str})
+        if len(sup_list) > max_len:
+            del sup_list[:-max_len]
+
+    # Prune superseded stale entries from active facts list while preserving the newer fact
+    facts = u.get("facts")
+    if isinstance(facts, list):
+        kept_facts: list[str] = []
+        for f_item in facts:
+            f_str = _strip_date_prefix(str(f_item or ""))
+            if not f_str:
+                continue
+            matches_old = _fact_similarity(f_str, old_clean) >= 0.78 and (
+                _has_negation_polarity(f_str) == _has_negation_polarity(old_clean)
+            )
+            matches_new = _fact_similarity(f_str, new_clean) >= 0.85 and (
+                _has_negation_polarity(f_str) == _has_negation_polarity(new_clean)
+            )
+            if matches_old and not matches_new:
+                continue
+            kept_facts.append(str(f_item))
+        u["facts"] = kept_facts
+
+    # Also prune exact stale match from active archive chapters so old & new don't fight
+    raw_arch = u.get("archive")
+    if isinstance(raw_arch, dict):
+        for ch_k, ch_items in list(raw_arch.items()):
+            if not isinstance(ch_items, list):
+                continue
+            new_ch: list[str] = []
+            for it in ch_items:
+                it_clean = _strip_date_prefix(str(it or ""))
+                matches_old = bool(it_clean) and _fact_similarity(it_clean, old_clean) >= 0.80 and (
+                    _has_negation_polarity(it_clean) == _has_negation_polarity(old_clean)
+                )
+                matches_new = bool(it_clean) and _fact_similarity(it_clean, new_clean) >= 0.85 and (
+                    _has_negation_polarity(it_clean) == _has_negation_polarity(new_clean)
+                )
+                if matches_old and not matches_new:
+                    continue
+                new_ch.append(it)
+            raw_arch[ch_k] = new_ch
+    return True
+
+
+def record_interaction_lesson(
+    u: dict[str, Any],
+    lesson_text: str,
+    date_str: str = "",
+    *,
+    max_len: int = 10,
+) -> bool:
+    """Records an E-axis first-person interaction lesson into ``u['interaction_lessons']``."""
+    clean = re.sub(r"\s+", " ", (lesson_text or "").strip())
+    if not clean or clean == "无" or len(clean) < 4:
+        return False
+    clean = clean[:65]
+    d_str = (date_str or datetime.now(TZ).strftime("%Y-%m-%d")).strip()
+    now_ms = int(time.time() * 1000)
+    lessons = u.setdefault("interaction_lessons", [])
+    if not isinstance(lessons, list):
+        lessons = []
+        u["interaction_lessons"] = lessons
+
+    for idx, item in enumerate(lessons):
+        if not isinstance(item, dict):
+            continue
+        ex_txt = str(item.get("lesson") or "").strip()
+        if ex_txt and _fact_similarity(ex_txt, clean) >= 0.75:
+            lessons[idx] = {
+                "lesson": clean if len(clean) >= len(ex_txt) - 2 else ex_txt,
+                "date": d_str,
+                "hits": int(item.get("hits", 1) or 1) + 1,
+                "updatedAt": now_ms,
+            }
+            return True
+
+    lessons.append({"lesson": clean, "date": d_str, "hits": 1, "updatedAt": now_ms})
+    if len(lessons) > max_len:
+        lessons.sort(
+            key=lambda x: (
+                int((x or {}).get("hits", 1) or 1) if isinstance(x, dict) else 0,
+                int((x or {}).get("updatedAt", 0) or 0) if isinstance(x, dict) else 0,
+            ),
+            reverse=True,
+        )
+        del lessons[max_len:]
+    return True
+
+
+# ==============================================================================
+# Three-Scope Lightweight Keyword Lorebook (Tier-3 <turn-context> only)
+# ==============================================================================
+LOREBOOK_MAX_ENTRIES_PER_SCOPE = 30
+LOREBOOK_MAX_CONTENT_LEN = 120
+LOREBOOK_MAX_INJECT_ITEMS = 3
+LOREBOOK_MAX_INJECT_CHARS = 350
+
+
+def normalize_lorebook_keys(raw: str) -> tuple[list[str], list[str]]:
+    """Parses ``词1/词2/!排除词`` into ``(keys, exclude_keys)``."""
+    keys: list[str] = []
+    exclude_keys: list[str] = []
+    for part in re.split(r"[/、,，|]+", (raw or "").strip()):
+        token = part.strip()
+        if not token:
+            continue
+        is_excl = token.startswith(("!", "！", "-"))
+        if is_excl:
+            token = token[1:].strip()
+        if len(token) < 1:
+            continue
+        token = token[:24]
+        target = exclude_keys if is_excl else keys
+        if token.lower() not in {t.lower() for t in target}:
+            target.append(token)
+    return keys[:8], exclude_keys[:6]
+
+
+def _get_lorebook_bucket(state: dict[str, Any], scope: str, *, create: bool = False) -> list[dict[str, Any]]:
+    books = state.get("lorebooks")
+    if not isinstance(books, dict):
+        if not create:
+            return []
+        books = {}
+        state["lorebooks"] = books
+    bucket = books.get(scope)
+    if not isinstance(bucket, list):
+        if not create:
+            return []
+        bucket = []
+        books[scope] = bucket
+    return bucket
+
+
+def list_lorebook_entries(state: dict[str, Any], scope: str) -> list[dict[str, Any]]:
+    return [dict(item) for item in _get_lorebook_bucket(state, scope, create=False) if isinstance(item, dict)]
+
+
+def add_lorebook_entry(
+    state: dict[str, Any],
+    scope: str,
+    keys: list[str],
+    content: str,
+    *,
+    exclude_keys: list[str] | None = None,
+    priority: int = 50,
+    max_entries: int = LOREBOOK_MAX_ENTRIES_PER_SCOPE,
+) -> tuple[bool, str, dict[str, Any] | None]:
+    """Adds or updates a scoped lorebook entry. Scope must be ``global``, ``group:<id>`` or ``person:<id>``."""
+    if not (scope == "global" or scope.startswith("group:") or scope.startswith("person:")):
+        return False, "无效的词条作用域", None
+    clean_keys = [k.strip()[:24] for k in (keys or []) if str(k or "").strip()]
+    clean_excl = [k.strip()[:24] for k in (exclude_keys or []) if str(k or "").strip()]
+    clean_content = re.sub(r"\s+", " ", (content or "").strip())[:LOREBOOK_MAX_CONTENT_LEN]
+    if not clean_keys:
+        return False, "至少需要提供一个触发关键词", None
+    if len(clean_content) < 2:
+        return False, "词条内容太短啦，至少写 2 个字", None
+
+    now_ms = int(time.time() * 1000)
+    prio = int(_clamp(priority, 1, 100))
+    bucket = _get_lorebook_bucket(state, scope, create=True)
+    new_key_sig = frozenset(k.lower() for k in clean_keys)
+
+    for idx, ex in enumerate(bucket):
+        if not isinstance(ex, dict):
+            continue
+        ex_sig = frozenset(str(k).lower() for k in (ex.get("keys") or []) if str(k).strip())
+        if ex_sig == new_key_sig:
+            updated_entry = {
+                "id": str(ex.get("id") or f"lb_{now_ms}"),
+                "keys": clean_keys,
+                "exclude_keys": clean_excl,
+                "content": clean_content,
+                "priority": prio,
+                "updatedAt": now_ms,
+            }
+            bucket[idx] = updated_entry
+            return True, "updated", updated_entry
+
+    entry = {
+        "id": f"lb_{now_ms}_{len(bucket)}",
+        "keys": clean_keys,
+        "exclude_keys": clean_excl,
+        "content": clean_content,
+        "priority": prio,
+        "updatedAt": now_ms,
+    }
+    bucket.append(entry)
+    if len(bucket) > max_entries:
+        bucket.sort(
+            key=lambda x: (
+                int((x or {}).get("priority", 50) or 50) if isinstance(x, dict) else 0,
+                int((x or {}).get("updatedAt", 0) or 0) if isinstance(x, dict) else 0,
+            ),
+            reverse=True,
+        )
+        del bucket[max_entries:]
+    return True, "added", entry
+
+
+def remove_lorebook_entry(state: dict[str, Any], scope: str, keyword: str) -> int:
+    kw_l = (keyword or "").strip().lower()
+    if not kw_l:
+        return 0
+    bucket = _get_lorebook_bucket(state, scope, create=False)
+    if not bucket:
+        return 0
+    kept: list[dict[str, Any]] = []
+    removed = 0
+    for item in bucket:
+        if not isinstance(item, dict):
+            continue
+        keys_joined = " ".join(str(k) for k in (item.get("keys") or []))
+        content = str(item.get("content") or "")
+        if kw_l in keys_joined.lower() or kw_l in content.lower():
+            removed += 1
+            continue
+        kept.append(item)
+    if removed > 0:
+        state.setdefault("lorebooks", {})[scope] = kept
+    return removed
+
+
+def match_lorebook_entries(
+    state: dict[str, Any],
+    *,
+    is_group: bool,
+    target_id: str,
+    query_text: str,
+    prev_user_text: str = "",
+    existing_memory_lines: str = "",
+    max_items: int = LOREBOOK_MAX_INJECT_ITEMS,
+    max_chars: int = LOREBOOK_MAX_INJECT_CHARS,
+) -> list[dict[str, Any]]:
+    """Matches scoped lorebook entries strictly isolated by scope (never leaks private entries into
+    group chat or vice-versa), with exclude-key filtering, 1-hop recursion, memory dedup, and hard
+    item/char caps for Tier-3 ``<turn-context>`` injection.
+    """
+    if not isinstance(state, dict):
+        return []
+    scopes = ["global", f"group:{target_id}" if is_group else f"person:{target_id}"]
+    pool: list[tuple[str, dict[str, Any]]] = []
+    for sc in scopes:
+        for item in _get_lorebook_bucket(state, sc, create=False):
+            if isinstance(item, dict) and item.get("keys") and item.get("content"):
+                pool.append((sc, item))
+    if not pool:
+        return []
+
+    scan_base = f"{strip_memory_query_noise(query_text)} {strip_memory_query_noise(prev_user_text)}".strip().lower()
+    if not scan_base:
+        return []
+
+    def _matches(entry: dict[str, Any], haystack_low: str) -> bool:
+        keys = [str(k).strip().lower() for k in (entry.get("keys") or []) if str(k).strip()]
+        excl = [str(k).strip().lower() for k in (entry.get("exclude_keys") or []) if str(k).strip()]
+        if not keys:
+            return False
+        if excl and any(ek in haystack_low for ek in excl):
+            return False
+        return any(k in haystack_low for k in keys)
+
+    matched_indices: set[int] = set()
+    first_hop_contents: list[str] = []
+    for idx, (_, entry) in enumerate(pool):
+        if _matches(entry, scan_base):
+            matched_indices.add(idx)
+            first_hop_contents.append(str(entry.get("content") or ""))
+
+    # 1-hop recursion: first-hop content can trigger related lorebook cards
+    if first_hop_contents:
+        recursive_haystack = (scan_base + " " + " ".join(first_hop_contents)).lower()
+        for idx, (_, entry) in enumerate(pool):
+            if idx in matched_indices:
+                continue
+            if _matches(entry, recursive_haystack):
+                matched_indices.add(idx)
+
+    if not matched_indices:
+        return []
+
+    existing_clean_lines = [
+        re.sub(r"^-\s*\[[^\]]+\]\s*", "", ln.strip())
+        for ln in (existing_memory_lines or "").splitlines()
+        if ln.strip() and not ln.strip().startswith("- （")
+    ]
+
+    candidates: list[tuple[int, int, int, dict[str, Any]]] = []
+    for idx in matched_indices:
+        sc, entry = pool[idx]
+        # Prefer session-specific bucket over global on tie
+        scope_boost = 1 if sc != "global" else 0
+        prio = int(entry.get("priority", 50) or 50)
+        upd = int(entry.get("updatedAt", 0) or 0)
+        candidates.append((prio, scope_boost, upd, entry))
+    candidates.sort(key=lambda x: (x[0], x[1], x[2]), reverse=True)
+
+    picked: list[dict[str, Any]] = []
+    total_chars = 0
+    for _, _, _, entry in candidates:
+        if len(picked) >= max_items:
+            break
+        content = str(entry.get("content") or "").strip()
+        if not content:
+            continue
+        if any(_fact_similarity(content, ex_ln) >= 0.78 for ex_ln in existing_clean_lines):
+            continue
+        if any(_fact_similarity(content, str(p.get("content") or "")) >= 0.80 for p in picked):
+            continue
+        if picked and (total_chars + len(content) > max_chars):
+            continue
+        picked.append(entry)
+        total_chars += len(content)
+    return picked
+
+
+def format_lorebook_section(entries: list[dict[str, Any]]) -> str:
+    if not entries:
+        return ""
+    lines = ["- **触发设定卡（世界书，聊到相关词时自然遵循即可，不必生硬背诵）**："]
+    for item in entries:
+        keys_label = "/".join(str(k) for k in (item.get("keys") or [])[:3])
+        content = str(item.get("content") or "").strip()
+        if content:
+            lines.append(f"  - [{keys_label}] {content}")
+    return "\n".join(lines) if len(lines) > 1 else ""
+
+
+# ==============================================================================
+# Private Chat Implicit Style Preference Tuning (EMA, Tier-3 soft hint only)
+# ==============================================================================
+def update_private_style_pref(
+    u: dict[str, Any],
+    user_text: str,
+    prev_bot_text: str = "",
+) -> dict[str, Any]:
+    """Updates private-chat implicit style statistics via local EMA (zero LLM cost).
+    Never mutates explicit persona mode or ``conversation_settings``.
+    """
+    pref = u.setdefault("style_pref", {})
+    if not isinstance(pref, dict):
+        pref = {}
+        u["style_pref"] = pref
+    clean = strip_memory_query_noise(user_text)
+    clean = re.sub(r"\[(?:图片|动画表情|表情包|语音|视频|文件)\]", "", clean).strip()
+    if not clean or len(clean) > 400:
+        return pref
+
+    turns = int(pref.get("turns", 0) or 0) + 1
+    alpha = 0.20
+    msg_len = float(len(clean))
+    if turns == 1 or "avg_user_len" not in pref:
+        avg_len = msg_len
+    else:
+        avg_len = (1.0 - alpha) * float(pref.get("avg_user_len", msg_len)) + alpha * msg_len
+
+    pref["turns"] = turns
+    pref["avg_user_len"] = round(avg_len, 2)
+
+    prev_bot = (prev_bot_text or "").strip()
+    if prev_bot and ("?" in prev_bot or "？" in prev_bot):
+        q_asked = int(pref.get("q_asked", 0) or 0) + 1
+        engaged = 1.0 if len(clean) >= 12 else 0.0
+        prev_rate = float(pref.get("q_engaged_ema", 0.5))
+        pref["q_asked"] = q_asked
+        pref["q_engaged_ema"] = round((1.0 - alpha) * prev_rate + alpha * engaged, 3)
+    return pref
+
+
+def build_style_pref_hint(u: dict[str, Any]) -> str:
+    """Builds a gentle Tier-3 ``<turn-context>`` style hint after >= 10 private turns."""
+    pref = u.get("style_pref")
+    if not isinstance(pref, dict):
+        return ""
+    turns = int(pref.get("turns", 0) or 0)
+    if turns < 10:
+        return ""
+    avg_len = float(pref.get("avg_user_len", 20.0) or 20.0)
+    q_asked = int(pref.get("q_asked", 0) or 0)
+    q_rate = float(pref.get("q_engaged_ema", 0.5) or 0.5)
+
+    hints: list[str] = []
+    if avg_len <= 10.0:
+        hints.append("对方平时发微信偏爱简短利落的节奏，这轮优先用 1~2 句干脆短气泡回应，避免大段长文")
+    elif avg_len >= 42.0:
+        hints.append("对方平时喜欢聊得更细致展开，这轮可顺着多回应半句细节，别敷衍只回两三个字")
+    if q_asked >= 5 and q_rate <= 0.30:
+        hints.append("对方不太习惯被连环反问，尽量少用反问句结尾")
+    if not hints:
+        return ""
+    return "- **聊天节奏微调（根据过往对话习惯自动适配，不改变人设语气）**：" + "；".join(hints) + "。"
 
 
 class MoodMemoryMixin:
@@ -1187,6 +1772,76 @@ class MoodMemoryMixin:
             lines.append(f"- {prefix}{e_txt}")
             if session_id and repeat_window > 0 and cur_turn > 0 and not is_high_ev:
                 seen_map[_norm_mem_key(e_txt)] = cur_turn
+
+        # E-axis: First-person interaction lessons (max 2, prioritizing query overlap & recurring hits)
+        raw_lessons = u.get("interaction_lessons")
+        if isinstance(raw_lessons, list) and raw_lessons:
+            scored_lessons: list[tuple[float, float, int, int, str]] = []
+            for idx_l, l_item in enumerate(raw_lessons):
+                if isinstance(l_item, dict):
+                    l_txt = str(l_item.get("lesson") or "").strip()
+                    l_hits = max(1, int(l_item.get("hits", 1) or 1))
+                    l_ts = int(l_item.get("updatedAt", 0) or 0)
+                else:
+                    l_txt = str(l_item or "").strip()
+                    l_hits = 1
+                    l_ts = 0
+                if not l_txt or len(l_txt) < 4:
+                    continue
+                is_core_lesson = l_hits >= 3
+                if not is_core_lesson and _is_recently_repeated(l_txt):
+                    continue
+                raw_ov_l, _, _ = compute_memory_query_metrics(fact_query, l_txt)
+                ov_l = min(1.0, raw_ov_l / 4.0)
+                hit_boost = min(0.6, 0.2 * (l_hits - 1))
+                sc_l = 0.70 * ov_l + hit_boost + 0.10 * ((idx_l + 1) / max(1.0, float(len(raw_lessons))))
+                scored_lessons.append((sc_l, raw_ov_l, l_hits, l_ts, l_txt))
+            scored_lessons.sort(key=lambda x: (x[1] > 0.0, x[0], x[2], x[3]), reverse=True)
+            picked_lessons: list[tuple[str, int]] = []
+            if current_turn_text is not None:
+                for row in scored_lessons:
+                    if len(picked_lessons) >= 2:
+                        break
+                    if row[1] > 0.0:
+                        picked_lessons.append((row[4], row[2]))
+                if not picked_lessons:
+                    for row in scored_lessons:
+                        if row[2] >= 2:
+                            picked_lessons.append((row[4], row[2]))
+                            break
+            else:
+                picked_lessons = [(row[4], row[2]) for row in scored_lessons[:2]]
+            for l_txt, l_hits in picked_lessons:
+                if not any(
+                    _fact_similarity(l_txt, re.sub(r"^-\s*\[[^\]]+\]\s*", "", existing)) >= 0.78
+                    for existing in lines
+                ):
+                    lines.append(f"- [相处经验] {l_txt}")
+                    if session_id and repeat_window > 0 and cur_turn > 0 and l_hits < 3:
+                        seen_map[_norm_mem_key(l_txt)] = cur_turn
+
+        # Z-axis: Superseded facts (ONLY recalled when user explicitly asks about past history)
+        raw_sup = u.get("superseded_facts")
+        if isinstance(raw_sup, list) and raw_sup and is_historical_memory_query(fact_query):
+            scored_sup: list[tuple[float, int, dict[str, Any]]] = []
+            for idx_s, s_item in enumerate(raw_sup):
+                if not isinstance(s_item, dict):
+                    continue
+                old_s = str(s_item.get("old") or "").strip()
+                new_s = str(s_item.get("replaced_by") or "").strip()
+                if not old_s or not new_s:
+                    continue
+                raw_ov_s, _, _ = compute_memory_query_metrics(fact_query, f"{old_s} {new_s}")
+                scored_sup.append((raw_ov_s, idx_s, s_item))
+            scored_sup.sort(key=lambda x: (x[0] > 0.0, x[0], x[1]), reverse=True)
+            picked_sup = [row[2] for row in scored_sup[:2]]
+            for s_item in picked_sup:
+                old_s = str(s_item.get("old") or "").strip()
+                new_s = str(s_item.get("replaced_by") or "").strip()
+                d_s = str(s_item.get("date") or "").strip()
+                d_suffix = f"（{d_s}变更）" if d_s else ""
+                lines.append(f"- [历史旧记录·已变更] 曾记录「{old_s}」，后来已更新为「{new_s}」{d_suffix}")
+
         return "\n".join(lines) if lines else "- （暂无特别记录，在聊天中自然认识对方即可）"
 
     _build_user_memory_section = _recall_memories
@@ -1360,11 +2015,18 @@ class MoodMemoryMixin:
 
         new_archive: dict[str, list[str]] = {}
         consolidated_facts: list[str] = []
+        parsed_superseded: list[tuple[str, str]] = []
         for raw_line in content.splitlines():
             line = raw_line.strip().lstrip("-•* ")
             if not line or line == "无":
                 continue
             parts = [p.strip() for p in line.split("|")]
+            if len(parts) >= 3 and parts[0] in ("取代", "变更", "旧记录"):
+                old_s = parts[1].strip()
+                new_s = "|".join(parts[2:]).strip()
+                if old_s and new_s:
+                    parsed_superseded.append((old_s, new_s))
+                continue
             if len(parts) >= 3:
                 ch_no, d_str, sentence = parts[0], parts[1], "|".join(parts[2:]).strip()
                 ch_key = ch_no.replace("章节", "").strip()[:1]
@@ -1405,14 +2067,21 @@ class MoodMemoryMixin:
             re.sub(r"^\[[^\]]+\]\s*", "", str(x)) for ch in new_archive.values() for x in ch
         ]
         for core_txt in core_items:
-            if not any(
-                _fact_similarity(core_txt, cand) >= 0.72
-                or (
-                    _has_negation_polarity(core_txt) != _has_negation_polarity(cand)
+            if any(_fact_similarity(core_txt, old_s) >= 0.72 for old_s, _ in parsed_superseded):
+                continue
+            flipped_cand = next(
+                (
+                    cand
+                    for cand in all_new_flat
+                    if _has_negation_polarity(core_txt) != _has_negation_polarity(cand)
                     and _fact_similarity(_strip_negation_polarity(core_txt), _strip_negation_polarity(cand)) >= 0.78
-                )
-                for cand in all_new_flat
-            ):
+                ),
+                None,
+            )
+            if flipped_cand is not None:
+                parsed_superseded.append((core_txt, flipped_cand))
+                continue
+            if not any(_fact_similarity(core_txt, cand) >= 0.72 for cand in all_new_flat):
                 new_archive.setdefault("三", []).append(core_txt)
                 consolidated_facts.append(core_txt)
                 all_new_flat.append(core_txt)
@@ -1420,6 +2089,8 @@ class MoodMemoryMixin:
         async with self._state_lock:
             u["archive"] = new_archive
             u["facts"] = consolidated_facts[-15:]
+            for old_s, new_s in parsed_superseded:
+                record_superseded_fact(u, old_s, new_s, today_str)
             u["factsSinceArchive"] = 0
             u["lastArchiveAt"] = datetime.now(TZ).strftime("%Y-%m-%d %H:%M")
             self._mark_state_dirty(immediate=True)
@@ -1556,13 +2227,42 @@ class MoodMemoryMixin:
             today_str = datetime.now(TZ).strftime("%Y-%m-%d")
             owner_nick = str(u.get("nickname") or "").strip()
             mem_fact = normalize_memory_owner_pronoun(str(obj.get("memory_fact") or "").strip(), owner_nick)
+            superseded_old = normalize_memory_owner_pronoun(
+                str(obj.get("superseded_old") or "").strip(), owner_nick
+            )
             if mem_fact and mem_fact != "无" and len(mem_fact) >= 4:
                 facts = u.setdefault("facts", [])
+                # Detect implicit polarity-flip superseding before _add_dedup_fact overwrites in place
+                flipped_old = ""
+                nf_pol = _has_negation_polarity(mem_fact)
+                nf_stripped = _strip_negation_polarity(mem_fact)
+                for ex_f in facts:
+                    ex_str = str(ex_f or "").strip()
+                    if (
+                        ex_str
+                        and _has_negation_polarity(ex_str) != nf_pol
+                        and _fact_similarity(_strip_negation_polarity(ex_str), nf_stripped) >= 0.78
+                    ):
+                        flipped_old = ex_str
+                        break
                 if _add_dedup_fact(facts, mem_fact, max_len=25):
                     added_memory = True
                     u["factsSinceArchive"] = int(u.get("factsSinceArchive", 0)) + 1
                     if int(u.get("factsSinceArchive", 0)) >= 8:
                         should_consolidate = True
+                if superseded_old and superseded_old != "无" and len(superseded_old) >= 3:
+                    # Prefer matching existing stored fact phrasing if available
+                    best_old = superseded_old
+                    for ex_f in list(facts):
+                        ex_s = str(ex_f or "").strip()
+                        if ex_s and ex_s != mem_fact and _fact_similarity(ex_s, superseded_old) >= 0.55:
+                            best_old = ex_s
+                            break
+                    if record_superseded_fact(u, best_old, mem_fact, today_str):
+                        added_memory = True
+                elif flipped_old:
+                    if record_superseded_fact(u, flipped_old, mem_fact, today_str):
+                        added_memory = True
 
             mem_event = normalize_memory_owner_pronoun(str(obj.get("memory_event") or "").strip(), owner_nick)
             if mem_event and mem_event != "无" and len(mem_event) >= 4:
@@ -1572,6 +2272,11 @@ class MoodMemoryMixin:
                     evs.append({"date": today_str, "ts": now_ms, "text": mem_event})
                     if len(evs) > 40:
                         u["events"] = evs[-40:]
+
+            lesson_raw = str(obj.get("interaction_lesson") or "").strip()
+            if lesson_raw and lesson_raw != "无" and len(lesson_raw) >= 4:
+                if record_interaction_lesson(u, lesson_raw, today_str):
+                    added_memory = True
 
             self._mark_state_dirty()
 

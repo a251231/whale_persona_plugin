@@ -1184,7 +1184,7 @@ MOMENT_BANNED_PHRASES: tuple[str, ...] = (
 )
 
 
-def format_moment_schedule_context(schedule: dict[str, str], hour: int) -> str:
+def format_moment_schedule_context(schedule: dict[str, Any], hour: int) -> str:
     """Formats time-of-day aligned schedule context for generating a WeChat Moment,
     strictly preventing time-of-day contradictions (e.g. talking about lunch or sunbathing at 23:00).
     """
@@ -1210,6 +1210,21 @@ def format_moment_schedule_context(schedule: dict[str, str], hour: int) -> str:
         period = "深夜/睡前时段"
         detail = f"晚间早些时候吃了：{schedule.get('dinner', '')}；这会儿正在：{schedule.get('activity', '')}"
         rule = "当前已是深夜，严禁提早饭、午饭、下午茶或白天晒太阳"
+    sparks = schedule.get("organic_sparks")
+    if isinstance(sparks, list):
+        recent_sparks: list[str] = []
+        for sp in sparks:
+            if not isinstance(sp, dict):
+                continue
+            sp_topic = str(sp.get("topic") or "").strip()
+            try:
+                sp_min = int(sp.get("minute", 9999))
+            except (TypeError, ValueError):
+                continue
+            if sp_topic and (sp_min // 60) <= hour:
+                recent_sparks.append(sp_topic)
+        if recent_sparks:
+            detail += f"；刚发生的小事：{recent_sparks[-1]}"
     return f"当前时段：{period}（{rule}）。\n今日当下生活素材参考（可选用或自由发挥，不必照抄）：{detail}。"
 
 
@@ -1764,12 +1779,34 @@ class PromptMixin:
 
         e_str = "\n".join(f"  • [{x.get('date')}] {x.get('text')}" for x in reversed(evs)) if evs else "  （暂无近期事件记录）"
 
+        lessons = [x for x in (u.get("interaction_lessons") or []) if isinstance(x, dict) and x.get("lesson")]
+        lesson_block = ""
+        if lessons:
+            top_lessons = sorted(
+                lessons,
+                key=lambda x: (int(x.get("hits", 1) or 1), int(x.get("updatedAt", 0) or 0)),
+                reverse=True,
+            )[:4]
+            l_lines = "\n".join(f"  • {x.get('lesson')}" for x in top_lessons)
+            lesson_block = f"\n\n💡 相处经验笔记：\n{l_lines}"
+
+        sup_items = [x for x in (u.get("superseded_facts") or []) if isinstance(x, dict) and x.get("old") and x.get("replaced_by")]
+        sup_block = ""
+        if sup_items:
+            s_lines = "\n".join(
+                f"  • [{x.get('date', '')}] {x.get('old')} → {x.get('replaced_by')}"
+                for x in reversed(sup_items[-3:])
+            )
+            sup_block = f"\n\n🕰️ 已变更旧记录（问起“以前/最早”时可查）：\n{s_lines}"
+
         return (
             f"🐋 鱼的记忆档案（dsh-fish-memory 八章节版）\n"
             f"🕒 上次重整合并：{last_arch}\n\n"
             + "\n".join(sec_lines)
-            + f"\n\n📅 近期印象（30天半衰期自然淡忘）：\n{e_str}\n\n"
-            f"💡 口令：「大肥鱼 整理档案」重整合并 | 「大肥鱼 记住 <内容>」手动添加"
+            + f"\n\n📅 近期印象（30天半衰期自然淡忘）：\n{e_str}"
+            + lesson_block
+            + sup_block
+            + "\n\n💡 口令：「大肥鱼 整理档案」重整合并 | 「大肥鱼 记住 <内容>」手动添加 | 「大肥鱼 词条」管理设定卡"
         )
 
     async def _call_deepseek(
