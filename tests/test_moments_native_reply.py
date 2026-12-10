@@ -158,6 +158,60 @@ class MomentsNativeReplyCommentTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("原生回复 #2「八杯水」", reply_text)
         self.assertIn("是海盗船那套", reply_text)
 
+    async def test_auto_reply_respects_native_reply_comment_id_and_legacy_dedup(self):
+        now_sec = int(time.time())
+        rows = [
+            {
+                "sns_id": "15071900661966344762",
+                "author": "wxid_bot",
+                "nickname": "Free",
+                "is_self": True,
+                "content": "下午拼积木",
+                "comments": [
+                    # Already natively replied by bot via reply_comment_id="3" (no prefix text!)
+                    {
+                        "comment_id": "3",
+                        "username": "wxid_friend_a",
+                        "nickname": "阿泽",
+                        "content": "拼的啥",
+                        "timestamp": now_sec - 300,
+                    },
+                    {
+                        "comment_id": "41",
+                        "username": "wxid_bot",
+                        "nickname": "Free",
+                        "content": "海盗船呀",
+                        "reply_comment_id": "3",
+                        "timestamp": now_sec - 240,
+                    },
+                    # New unanswered comment -> must trigger native reply with reply_comment_id="99"
+                    {
+                        "comment_id": "99",
+                        "username": "wxid_friend_b",
+                        "nickname": "八杯水",
+                        "content": "好看吗",
+                        "timestamp": now_sec - 60,
+                    },
+                ],
+            }
+        ]
+        self.listener._state["self_moments_history"] = [
+            {"text": "下午拼积木", "ts": now_sec - 600}
+        ]
+        with (
+            patch.object(df, "generate_moment_reply_comment", AsyncMock(return_value=("超好看的！", 20))) as mock_gen,
+            patch.object(df, "interact_wcf_moment", AsyncMock(return_value=(True, "completed", "ok"))) as mock_int,
+        ):
+            res = await self.listener._check_and_reply_moment_comments(rows, max_replies=3)
+
+        self.assertEqual(len(res), 1)
+        self.assertEqual(res[0]["reply_comment_id"], "99")
+        mock_gen.assert_awaited_once()
+        self.assertFalse(mock_gen.await_args.kwargs["include_reply_prefix"])
+        mock_int.assert_awaited_once_with(
+            "15071900661966344762", "comment", "超好看的！", reply_comment_id="99"
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
