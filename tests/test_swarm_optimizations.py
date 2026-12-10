@@ -90,7 +90,7 @@ class OwnerSecurityTests(SwarmBase):
         interact = self._patch(df, "interact_wcf_moment", AsyncMock(return_value=(True, "", "")))
         friends = self._patch(df, "fetch_wcf_friend_requests", AsyncMock(return_value=(True, [], "")))
         self.listener._state["auto_moments_enabled"] = False
-        commands = ("刷朋友圈", "点赞朋友圈 1", "发朋友圈 今天天气", "好友申请", "开启自动朋友圈")
+        commands = ("朋友圈", "朋友圈 赞 1", "朋友圈 发 今天天气", "好友", "设置 自动朋友圈 开启")
         for cmd in commands:
             with self.subTest(cmd=cmd):
                 result = self.reply(await self.ask(f"大肥鱼 {cmd}", sender="wxid_stranger", room="wxid_stranger"))
@@ -108,7 +108,7 @@ class OwnerSecurityTests(SwarmBase):
         self.listener._get_config_str = lambda key, default: (
             "wxid_test" if key == "owner_ids" else prior(key, default)
         )
-        result = self.reply(await self.ask("大肥鱼 发朋友圈 今天天气", group=True, room="room-A"))
+        result = self.reply(await self.ask("大肥鱼 朋友圈 发 今天天气", group=True, room="room-A"))
         self.assertIn("私聊", result)
         self.publisher.assert_not_awaited()
 
@@ -117,7 +117,7 @@ class OwnerSecurityTests(SwarmBase):
         self.listener._get_config_str = lambda key, default: (
             "wxid_owner" if key == "owner_ids" else prior(key, default)
         )
-        result = self.reply(await self.ask("大肥鱼 发朋友圈 今天天气", sender="wxid_other", room="wxid_other"))
+        result = self.reply(await self.ask("大肥鱼 朋友圈 发 今天天气", sender="wxid_other", room="wxid_other"))
         self.assertTrue(result)
         self.assertNotIn("wxid_other", result)
         self.publisher.assert_not_awaited()
@@ -453,21 +453,23 @@ class MomentCommentOwnershipTests(SwarmBase):
 
 
 class PrefixCommandAndSettingsTests(SwarmBase):
-    """U-06/U-07：统一前缀口令与设置档位反推。"""
+    """统一 6 模块前缀（仅认 `大肥鱼 <模块>`）与设置档位反推。"""
 
-    async def test_small_whale_prefix_works_for_memory_commands(self):
+    async def test_strict_six_module_memory_and_status_commands(self):
         u = self.listener._get_user_state("wxid_test")
         u["facts"] = ["用户爱喝咖啡"]
-        for cmd in ("小鲸鱼 重置", "小鲸鱼 记住 我喜欢蓝色", "小鲸鱼 心情", "小鲸鱼 忘掉 咖啡", "小鲸鱼 失忆"):
+        for cmd in ("大肥鱼 记忆 重置", "大肥鱼 记忆 记住 我喜欢蓝色", "大肥鱼 状态", "大肥鱼 记忆 忘掉 咖啡", "大肥鱼 记忆 清空"):
             with self.subTest(cmd=cmd):
                 result = self.reply(await self.ask(cmd))
                 self.assertTrue(result)
                 self.assertFalse(self.requests)
         self.assertEqual(self.listener._get_user_state("wxid_test")["facts"], [])
 
-    async def test_remember_with_small_whale_prefix_stores_fact(self):
-        await self.ask("小鲸鱼 记住 我喜欢蓝色的天空")
-        self.assertIn("我喜欢蓝色的天空", self.listener._get_user_state("wxid_test")["facts"])
+    async def test_non_dafeiyu_prefix_does_not_trigger_commands(self):
+        await self.ask("小鲸鱼 记忆 记住 我喜欢蓝色的天空")
+        # 命令前缀严格只认「大肥鱼」，小鲸鱼进入正常聊天而不是命令
+        self.assertTrue(self.requests)
+        self.assertNotIn("我喜欢蓝色的天空", self.listener._get_user_state("wxid_test")["facts"])
 
     def test_profile_is_reverse_matched_from_manual_overrides(self):
         for name, profile in ui.PROFILES.items():
@@ -482,21 +484,17 @@ class PrefixCommandAndSettingsTests(SwarmBase):
     def test_untouched_scope_keeps_legacy_profile_label(self):
         self.assertEqual(ui.effective_settings({}, "group:g1")["profile"], "沿用原设置")
 
-    def test_group_interject_shortcut_maps_to_group_switch(self):
-        state = {}
-        for text, expected in (("大肥鱼 开启搭话", True), ("大肥鱼 关闭搭话", False)):
-            reply, changed = ui.handle_control(
-                state, text, is_group=True, target_id="room-A", sender_id="wxid_x")
-            self.assertTrue(changed)
-            overrides = state["conversation_settings"]["group:room-A"]
-            self.assertIs(overrides["group_interject_enabled"], expected)
-            self.assertNotIn("speak_up_enabled", overrides)
+    def test_removed_legacy_flat_aliases_return_none(self):
+        for legacy in ("大肥鱼 开启搭话", "大肥鱼 关闭搭话", "开启大肥鱼", "大肥鱼 本群开启", "大肥鱼 关语音", "大肥鱼"):
+            with self.subTest(legacy=legacy):
+                self.assertIsNone(ui.parse_control(legacy))
 
-    def test_private_speak_up_stays_person_scoped(self):
+    def test_meme_switch_controls_steal_meme_together(self):
         state = {}
-        ui.handle_control(state, "大肥鱼 关闭搭话", is_group=False, target_id="wxid_x", sender_id="wxid_x")
-        overrides = state["conversation_settings"]["person:wxid_x"]
-        self.assertIs(overrides["speak_up_enabled"], False)
+        ui.handle_control(state, "大肥鱼 设置 表情 关闭", is_group=False, target_id="wxid_x", sender_id="wxid_x")
+        eff = ui.effective_settings(state, "person:wxid_x")
+        self.assertFalse(eff["meme_enabled"])
+        self.assertFalse(eff["steal_meme_enabled"])
 
     async def test_disabled_group_at_gets_rate_limited_hint(self):
         self.listener._state["enabled_groups"] = []
@@ -612,7 +610,7 @@ class MemoryQualityTests(SwarmBase):
         u["facts"] = ["用户爱喝咖啡", "用户住在杭州"]
         u["events"] = [{"date": "2026-01-01", "text": "一起喝咖啡聊天", "ts": 1.0}, {"date": "2026-01-02", "text": "看了电影"}]
         u["archive"] = {"一": ["[2026-01-01] 咖啡馆见面", "[2026-01-02] 去爬山"]}
-        result = self.reply(await self.ask("大肥鱼 忘掉 咖啡"))
+        result = self.reply(await self.ask("大肥鱼 记忆 忘掉 咖啡"))
         self.assertEqual(u["facts"], ["用户住在杭州"])
         self.assertEqual([e["text"] for e in u["events"]], ["看了电影"])
         self.assertEqual(u["archive"]["一"], ["[2026-01-02] 去爬山"])
@@ -622,7 +620,7 @@ class MemoryQualityTests(SwarmBase):
     async def test_forget_keyword_without_match_reports_nothing_removed(self):
         u = self.listener._get_user_state("wxid_test")
         u["facts"] = ["用户住在杭州"]
-        result = self.reply(await self.ask("大肥鱼 忘掉 咖啡"))
+        result = self.reply(await self.ask("大肥鱼 记忆 忘掉 咖啡"))
         self.assertEqual(u["facts"], ["用户住在杭州"])
         self.assertIn("没找到", result)
 
@@ -631,7 +629,7 @@ class MemoryQualityTests(SwarmBase):
         g["facts"] = ["群里都爱喝咖啡", "群里周末爬山"]
         g["events"] = [{"date": "2026-01-01", "text": "咖啡聚会"}]
         g["member_impressions"] = {"wxid_test": {"tags": ["咖啡党", "话多"]}}
-        result = self.reply(await self.ask("大肥鱼 忘掉 咖啡", group=True, room="room-A"))
+        result = self.reply(await self.ask("大肥鱼 记忆 忘掉 咖啡", group=True, room="room-A"))
         self.assertEqual(g["facts"], ["群里周末爬山"])
         self.assertEqual(g["events"], [])
         self.assertEqual(g["member_impressions"]["wxid_test"]["tags"], ["话多"])
@@ -647,7 +645,7 @@ class MemoryQualityTests(SwarmBase):
     async def test_mood_panel_does_not_rank_zero_memory_user_top_tier(self):
         u = self.listener._get_user_state("wxid_test")
         u["mood"] = 90
-        result = self.reply(await self.ask("大肥鱼 心情"))
+        result = self.reply(await self.ask("大肥鱼 状态"))
         self.assertIn("已攒 0 条记忆", result)
         self.assertNotIn("偏爱熟透", result)
 

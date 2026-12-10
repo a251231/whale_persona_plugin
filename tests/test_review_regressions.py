@@ -133,7 +133,7 @@ class ListenerRegressions(ListenerHarness):
     async def test_reset_clears_only_current_session_document(self):
         await self.upload("ROOM-A-SENTINEL", group=True, room="room-A")
         await self.upload("ROOM-B-SENTINEL", group=True, room="room-B")
-        await self.ask("大肥鱼 重置", group=True, room="room-A")
+        await self.ask("大肥鱼 记忆 重置", group=True, room="room-A")
         await self.ask("大肥鱼 总结刚才的文件", group=True, room="room-A")
         self.assertNotIn("ROOM-A-SENTINEL", self.prompt())
         await self.ask("大肥鱼 总结刚才的文件", group=True, room="room-B")
@@ -178,7 +178,7 @@ class ListenerRegressions(ListenerHarness):
             "events": [{"text": "PRIVATE-EVENT-SENTINEL"}],
             "lastReason": "PRIVATE-REASON-SENTINEL",
         }
-        await self.ask("大肥鱼 发朋友圈 今天天气不错")
+        await self.ask("大肥鱼 朋友圈 发 今天天气不错")
         prompt = self.prompt()
         for marker in ("PRIVATE-FACT", "PRIVATE-ARCHIVE", "PRIVATE-EVENT", "PRIVATE-REASON"):
             self.assertNotIn(marker, prompt)

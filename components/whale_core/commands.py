@@ -1,25 +1,19 @@
-"""Command and wake routing: owner authorization helpers, owner moments/friend commands,
-group wake/mute detection and the unified prefix command dispatcher.
-
-Extracted from ``components/event_listeners/whale_listener.py`` / ``diana_features.py``
-(v0.5.2 A-12). Those modules remain the public compatibility facades: tests and callers keep
-patching ``whale_listener`` / ``diana_features`` attributes, which the facades propagate here.
+"""Command and wake routing: 6-module unified command tree, 60s guided numeric menu state machine,
+owner authorization, real WeChat Moments/friend helpers and group wake/mute detection.
 """
 from __future__ import annotations
 
 import json
 import langbot_plugin.api.entities.builtin.platform.message as platform_message
 import logging
-import random
 import re
 import time
 from datetime import datetime
 from typing import Any
 
-
 from langbot_plugin.api.entities import context
 
-from . import df  # live facade proxies (see whale_core.__init__)
+from . import df, ui  # live facade proxies (see whale_core.__init__)
 from .http_gateway import (
     TZ,
 )
@@ -34,11 +28,9 @@ from .state_repo import (
     DEFAULT_BASE_URL,
     DEFAULT_MODEL,
     DEFAULT_OWNER_IDS,
-    DEFAULT_SF_API_KEY,
 )
 from .prompts import (
     LIVE_PERSONA_BASE,
-    MEME_MAP,
 )
 
 logger = logging.getLogger(__name__)
@@ -51,6 +43,7 @@ __all__ = [
     "GROUP_MUTE_RE",
     "GROUP_WAKE_RE",
     "IGNORE_PREFIXES",
+    "MENU_TTL_SEC",
     "NATURAL_RANDOM_MUSIC_RE",
     "NATURAL_SONG_QUERY_RE",
     "NON_SONG_WORDS",
@@ -61,10 +54,19 @@ __all__ = [
     "_strip_urls_emails_and_paths_for_wake",
 ]
 
+MENU_TTL_SEC = 60.0
+_TOP_MODULES = frozenset({"帮助", "状态", "记忆", "朋友圈", "好友", "设置"})
+_WAIT_INPUT_MENUS = frozenset(
+    {
+        "memory_add_wait",
+        "memory_forget_wait",
+        "moments_post_wait",
+        "moments_comment_wait",
+        "moments_reply_wait",
+        "friends_kw_wait",
+    }
+)
 
-# ==============================================================================
-# from whale_listener.py
-# ==============================================================================
 IGNORE_PREFIXES = (
     "问道",
     "道道",
@@ -109,7 +111,6 @@ _WAKE_FILENAME_RE = re.compile(
     re.IGNORECASE,
 )
 
-
 _CONTINUATION_STOP_BIGRAMS = frozenset({
     "什么", "怎么", "这样", "那样", "可以", "没有", "不是", "还是", "就是",
     "觉得", "感觉", "我们", "你们", "他们", "大家", "一下", "一点", "时候",
@@ -138,10 +139,7 @@ def _shares_topic_keyword(text: str, last_bot_reply: str) -> bool:
 
 
 def _strip_urls_emails_and_paths_for_wake(text: str) -> str:
-    """Masks URLs, bare domains, email addresses, and file paths before text-based wake matching
-    so messages like `github.com/suink/free`, `alice@free.com`, or `free.py` never falsely wake
-    the bot in group chats (Diana #1708).
-    """
+    """Masks URLs, bare domains, email addresses, and file paths before text-based wake matching."""
     s = (text or "").strip()
     if not s:
         return ""
@@ -155,7 +153,9 @@ def _strip_urls_emails_and_paths_for_wake(text: str) -> str:
 
 
 STRIP_TRIGGER_RE = re.compile(r"^(?:@[^\s\u2005]+[\s\u2005]*)*(?:ai|AI|大肥鱼|鲸鱼娘|小鲸鱼|鲸鱼人设)?[,，:：\s]*")
-GROUP_WAKE_RE = re.compile(r"(?:^(?:大肥鱼|鲸鱼娘|小鲸鱼|鲸鱼人设)(?:[,，:：\s]|$))|(?:(?:大肥鱼|鲸鱼娘|小鲸鱼|鲸鱼人设)[,，:：？\?\!\s]*$)")
+GROUP_WAKE_RE = re.compile(
+    r"(?:^(?:大肥鱼|鲸鱼娘|小鲸鱼|鲸鱼人设)(?:[,，:：\s]|$))|(?:(?:大肥鱼|鲸鱼娘|小鲸鱼|鲸鱼人设)[,，:：？\?\!\s]*$)"
+)
 GROUP_MUTE_EXPLICIT_RE = re.compile(
     r"(?:大肥鱼|鲸鱼娘|小鲸鱼|鲸鱼人设).*(?:闭嘴|别说话|禁止.*说话|少插嘴|安静点|别吵|退下|闭麦)|^(?:大肥鱼\s*)?本群禁止你说话$"
 )
@@ -175,12 +175,63 @@ NATURAL_SONG_QUERY_RE = re.compile(
     r"^(?:大肥鱼[,，:：\s]*|鲸鱼娘[,，:：\s]*|小鲸鱼[,，:：\s]*|鲸鱼人设[,，:：\s]*)?(?:我想听|想听|给我放|给我来|来一?首|放一?首|播放|点一?首|唱一?首)\s*(?:歌\s*[:：]?\s*)?《?([^》，。！？\?\!\s]{1,24})》?$"
 )
 NON_SONG_WORDS = ("你说", "你讲", "故事", "笑话", "八卦", "语音", "声音", "大肥鱼", "鲸鱼", "啥", "什么", "歌", "音乐")
-CMD_WAKE_PREFIX_RE = re.compile(r"^(?:大肥鱼|鲸鱼娘|小鲸鱼|鲸鱼人设)\s+(.+)$")
+# 命令前缀严格只认「大肥鱼 <模块>」（日常聊天唤醒仍支持 鲸鱼娘/小鲸鱼）
+CMD_WAKE_PREFIX_RE = re.compile(r"^大肥鱼\s+(.+)$")
 
 
 class CommandMixin:
-    """``WhaleListener`` methods for commands (mixed into the listener class)."""
+    """``WhaleListener`` methods for commands and guided menus (mixed into the listener class)."""
 
+    # ------------------------------------------------------------------
+    # Guided menu session helpers (scoped by (session_key, sender_id), 60s TTL)
+    # ------------------------------------------------------------------
+    def _ensure_pending_menus(self) -> dict[tuple[str, str], dict[str, Any]]:
+        menus = getattr(self, "_pending_menus", None)
+        if not isinstance(menus, dict):
+            menus = {}
+            self._pending_menus = menus
+        return menus
+
+    def _set_pending_menu(
+        self,
+        session_key: str,
+        sender_id: str,
+        menu: str,
+        data: dict[str, Any] | None = None,
+    ) -> None:
+        menus = self._ensure_pending_menus()
+        self._lru_set(
+            menus,
+            (session_key, sender_id),
+            {"menu": menu, "ts": time.time(), "data": dict(data or {})},
+            maxsize=128,
+        )
+
+    def _clear_pending_menu(self, session_key: str, sender_id: str) -> None:
+        self._ensure_pending_menus().pop((session_key, sender_id), None)
+
+    def _get_pending_menu(self, session_key: str, sender_id: str) -> dict[str, Any] | None:
+        menus = self._ensure_pending_menus()
+        key = (session_key, sender_id)
+        entry = menus.get(key)
+        if not isinstance(entry, dict):
+            return None
+        if (time.time() - float(entry.get("ts", 0.0) or 0.0)) > MENU_TTL_SEC:
+            menus.pop(key, None)
+            return None
+        return entry
+
+    @staticmethod
+    def _is_top_module_command(cmd_norm: str) -> bool:
+        m = CMD_WAKE_PREFIX_RE.match((cmd_norm or "").strip())
+        if not m:
+            return False
+        head = m.group(1).strip().split(None, 1)[0]
+        return head in _TOP_MODULES
+
+    # ------------------------------------------------------------------
+    # Owner auth helpers
+    # ------------------------------------------------------------------
     def _is_configured_owner(self, sender_id: str) -> bool:
         if not sender_id:
             return False
@@ -190,60 +241,37 @@ class CommandMixin:
         owners = set(re.split(r"[,，;；\s]+", owner_ids_raw)) - {""}
         return sender_id in owners
 
-    def _format_fish_pond_wall(self, max_items: int = 5) -> tuple[list[str], str | None]:
-        moments_list = self._state.get("moments") or []
-        if not moments_list:
-            return ["📸 大肥鱼的鱼塘朋友圈动态墙目前还是空的哦~"], None
-        recent = moments_list[-max_items:]
-        lines = [f"📸 大肥鱼的鱼塘朋友圈动态墙（最近 {len(recent)} 条）：\n"]
-        for m_item in reversed(recent):
-            lines.append(
-                f"#{m_item.get('id')} [{m_item.get('at')}] (心情 {m_item.get('mood')}/100 | 🤍 {m_item.get('likes', 0)})\n"
-                f"「{m_item.get('text')}」 [配图:{m_item.get('meme')}]\n"
-            )
-        last_meme = self._resolve_meme_b64(str(recent[-1].get("meme", "干饭")))
-        return lines, (last_meme[1] if last_meme else None)
-
     def _owner_denied_id_hint(self, sender_id: str) -> str:
         owner_ids_raw = self._get_config_str("owner_ids", DEFAULT_OWNER_IDS).strip()
         if not owner_ids_raw and sender_id:
             return f"你当前的账号 ID 为：{sender_id}（请号主将其填入插件配置 owner_ids）"
         return ""
 
+    def _owner_denied_msg(self, *, is_group: bool, sender_id: str, feature_name: str) -> str:
+        if is_group:
+            return f"💡 「{feature_name}」仅限号主在私聊中使用哦~"
+        id_hint = self._owner_denied_id_hint(sender_id)
+        suffix = f"\n{id_hint}" if id_hint else ""
+        return f"哼，「{feature_name}」只有主人私聊能操作哦~{suffix}"
+
+    # ------------------------------------------------------------------
+    # Real WeChat Moments & Friend Request helpers (owner private chat only)
+    # ------------------------------------------------------------------
     async def _browse_and_roast_moments(
         self, *, is_group: bool, sender_id: str, session_key: str = ""
     ) -> tuple[str, str | None]:
-        """Reads loaded WeChat 4.1 Moments feed in owner private chat and generates Dafeiyu commentary;
-        strictly isolates group chats and non-owners to internal fish-pond moments wall.
-        """
-        if is_group:
-            wall_lines, last_meme_b64 = self._format_fish_pond_wall(max_items=5)
-            wall_lines.append(
-                "💡 群聊里只展示大肥鱼的鱼塘动态墙哦；想让我帮你刷真实微信朋友圈，请由主人在私聊里发送「大肥鱼 刷朋友圈」~"
-            )
-            return "\n".join(wall_lines), last_meme_b64
-
-        if not self._is_configured_owner(sender_id):
-            wall_lines, _ = self._format_fish_pond_wall(max_items=3)
-            id_hint = self._owner_denied_id_hint(sender_id)
-            extra_line = f"\n{id_hint}" if id_hint else ""
-            msg = (
-                "哼，真实微信朋友圈只有主人才能让我帮忙刷哦~"
-                f"{extra_line}\n给你看看我的鱼塘动态墙吧！\n\n" + "\n".join(wall_lines)
-            )
-            return msg, None
+        """Reads loaded WeChat 4.x Moments feed in owner private chat and generates Dafeiyu commentary."""
+        if is_group or not self._is_configured_owner(sender_id):
+            return self._owner_denied_msg(is_group=is_group, sender_id=sender_id, feature_name="朋友圈"), None
 
         ok_m, rows, err_msg = await df.fetch_wcf_moments(limit=8)
         if not ok_m or not rows:
-            fallback_lines = [
-                f"🐟 刚刚探头去瞄了一眼微信朋友圈，不过暂时没读到列表（{err_msg or '列表为空'}）。",
-                "💡 小贴士：请先在电脑微信点开一下「朋友圈」窗口让列表加载，再发「大肥鱼 刷朋友圈」我就能帮你实时锐评啦！",
-            ]
-            if self._state.get("moments"):
-                wall_lines, _ = self._format_fish_pond_wall(max_items=3)
-                fallback_lines.append("\n" + "\n".join(wall_lines))
             res_meme = self._resolve_meme_b64("偷看")
-            return "\n".join(fallback_lines), (res_meme[1] if res_meme else None)
+            msg = (
+                f"🐟 刚刚探头瞄了一眼微信朋友圈，暂时没读到列表（{err_msg or '列表为空'}）。\n"
+                "回复「发」可立即发一条新朋友圈，或发 0 退出（直达：大肥鱼 朋友圈 发 [主题]）"
+            )
+            return msg, (res_meme[1] if res_meme else None)
 
         if session_key:
             self._lru_set(self._owner_moments_cache, session_key, list(rows[:8]))
@@ -258,8 +286,13 @@ class CommandMixin:
             replied_note = "\n\n💬 顺手回复了朋友圈新评论：\n" + "\n".join(replied_lines)
 
         digest = df.format_wcf_moments_digest(rows, max_items=8)
+        n_rows = min(len(rows), 8)
         interact_tip = (
-            f"{replied_note}\n\n💡 可发「大肥鱼 点赞朋友圈 1」、「大肥鱼 评论朋友圈 1 [内容]」或「大肥鱼 回复朋友圈 1 1 [内容]」让我直接去微信朋友圈点赞/评论/原生回复指定评论！"
+            f"{replied_note}\n\n"
+            f"回复数字操作（60秒有效，发 0 退出）：\n"
+            f"• 回复 1~{n_rows}：选中对应动态点赞 / 评论 / 回评\n"
+            "• 回复 发：发布一条新朋友圈\n"
+            "（直达：大肥鱼 朋友圈 发/赞/评/回）"
         )
         res_default = self._resolve_meme_b64("偷看")
         default_meme_b64 = res_default[1] if res_default else None
@@ -284,16 +317,44 @@ class CommandMixin:
                     roast_clean = roast_clean.replace("||", " ").strip()
                     if roast_clean:
                         return (
-                            f"📱 刚刚帮你刷了最新微信朋友圈：\n{digest}\n\n🐟 大肥鱼锐评：\n{roast_clean}{interact_tip}",
+                            f"📱 最新微信朋友圈：\n{digest}\n\n🐟 大肥鱼锐评：\n{roast_clean}{interact_tip}",
                             roast_meme_b64 or default_meme_b64,
                         )
             except Exception as e:
                 logger.warning("Browse moments DeepSeek roast failed: %s", e)
 
         return (
-            f"📱 刚刚帮你刷了最新微信朋友圈：\n{digest}\n\n🐟 啧，大家今天动态还挺热闹嘛！{interact_tip}",
+            f"📱 最新微信朋友圈：\n{digest}\n\n🐟 啧，大家今天动态还挺热闹嘛！{interact_tip}",
             default_meme_b64,
         )
+
+    @staticmethod
+    def _format_moment_item_menu(rows: list[dict[str, Any]], index_num: int) -> str:
+        row = rows[index_num - 1]
+        nick = str(row.get("nickname") or row.get("author") or "微信好友").strip()
+        content = re.sub(r"\s+", " ", str(row.get("content") or "").strip())[:60] or "[纯图/分享动态]"
+        comments = [c for c in (row.get("comments") or []) if isinstance(c, dict)]
+        lines = [
+            f"📌 已选中朋友圈 #{index_num}（{nick}）：「{content}」",
+            "1. 点赞这条动态",
+            "2. 评论这条动态",
+        ]
+        if comments:
+            lines.append(f"3. 回复某条评论（当前 {len(comments)} 条评论）")
+        lines.append("0. 返回朋友圈列表")
+        return "\n".join(lines)
+
+    @staticmethod
+    def _format_moment_comments_pick(rows: list[dict[str, Any]], index_num: int) -> str:
+        row = rows[index_num - 1]
+        comments = [c for c in (row.get("comments") or []) if isinstance(c, dict)]
+        lines = [f"💬 请选择要原生回复的评论（朋友圈 #{index_num}，发 0 返回）："]
+        for i, c in enumerate(comments[:10], 1):
+            cnick = str(c.get("nickname") or c.get("username") or "好友").strip()
+            ctxt = re.sub(r"\s+", " ", str(c.get("content") or "").strip())[:40]
+            lines.append(f"{i}. {cnick}：{ctxt}")
+        lines.append("0. 返回上一级")
+        return "\n".join(lines)
 
     async def _handle_owner_moment_interaction_cmd(
         self,
@@ -309,19 +370,14 @@ class CommandMixin:
         """Handles owner-only commands to like, comment, or natively reply to a specific comment
         on a real WeChat 4.x Moment by index (#1~#8).
         """
-        if is_group:
-            return "💡 群聊里不能直接操作真实微信朋友圈哦，请由主人在私聊中使用~", None
-
-        if not self._is_configured_owner(sender_id):
-            id_hint = self._owner_denied_id_hint(sender_id)
-            suffix = f"\n{id_hint}" if id_hint else ""
-            return f"哼，只有主人才能让我去真实微信朋友圈点赞或评论哦~{suffix}", None
+        if is_group or not self._is_configured_owner(sender_id):
+            return self._owner_denied_msg(is_group=is_group, sender_id=sender_id, feature_name="朋友圈互动"), None
 
         rows = self._owner_moments_cache.get(session_key)
         if not rows:
             ok_m, fetched_rows, err_msg = await df.fetch_wcf_moments(limit=8)
             if not ok_m or not fetched_rows:
-                return f"🐟 暂时没读到朋友圈列表（{err_msg or '列表为空'}），请先发「大肥鱼 刷朋友圈」加载后再试~", None
+                return f"🐟 暂时没读到朋友圈列表（{err_msg or '列表为空'}），请先发「大肥鱼 朋友圈」加载后再试~", None
             rows = list(fetched_rows[:8])
             if session_key:
                 self._lru_set(self._owner_moments_cache, session_key, rows)
@@ -334,14 +390,16 @@ class CommandMixin:
         nick = str(target_row.get("nickname") or target_row.get("author") or "微信好友").strip()
         m_content = str(target_row.get("content") or "").strip()
         if not sns_id:
-            return f"⚠️ 第 #{index_num} 条动态缺少有效的朋友圈 ID，请重新发送「大肥鱼 刷朋友圈」刷新列表。", None
+            return f"⚠️ 第 #{index_num} 条动态缺少有效的朋友圈 ID，请重新发送「大肥鱼 朋友圈」刷新列表。", None
 
         if action == "like":
             ok, status_code, msg = await df.interact_wcf_moment(sns_id, "like")
             if ok or status_code == "already_liked":
                 async with self._state_lock:
                     interacted = self._state.setdefault("interacted_moments", {})
-                    rec = interacted.setdefault(sns_id, {"author": str(target_row.get("author") or ""), "ts": int(time.time())})
+                    rec = interacted.setdefault(
+                        sns_id, {"author": str(target_row.get("author") or ""), "ts": int(time.time())}
+                    )
                     rec["liked"] = True
                     self._mark_state_dirty()
             if status_code == "already_liked":
@@ -355,7 +413,7 @@ class CommandMixin:
         comments_list = target_row.get("comments") if isinstance(target_row.get("comments"), list) else []
         if comment_index > 0:
             if comment_index > len(comments_list):
-                return f"第 #{index_num} 条动态目前只有 {len(comments_list)} 条评论，请先发「大肥鱼 刷朋友圈」核对评论序号~", None
+                return f"第 #{index_num} 条动态目前只有 {len(comments_list)} 条评论，请先发「大肥鱼 朋友圈」核对评论序号~", None
             target_c = comments_list[comment_index - 1]
             if not isinstance(target_c, dict):
                 return f"⚠️ 第 #{index_num} 条动态的评论 #{comment_index} 数据无效，请刷新后再试。", None
@@ -387,7 +445,7 @@ class CommandMixin:
                     await self._record_tokens_safe(used_tok)
                 comment_txt = gen_txt.strip()
             if not comment_txt:
-                return "⚠️ 暂时没能生成回评内容，你可以直接带上文字再试一次，例如：「大肥鱼 回复朋友圈 1 1 哈哈确实！」", None
+                return "⚠️ 暂时没能生成回评内容，你可以直接带上文字再试一次，例如：「大肥鱼 朋友圈 回 1 1 哈哈确实！」", None
             ok, status_code, msg = await df.interact_wcf_moment(
                 sns_id, "comment", comment_txt, reply_comment_id=target_cid
             )
@@ -433,13 +491,15 @@ class CommandMixin:
             comment_txt = gen_txt.strip()
 
         if not comment_txt:
-            return "⚠️ 暂时没能生成评论内容，你可以直接带上文字再试一次，例如：「大肥鱼 评论朋友圈 1 周末愉快！」", None
+            return "⚠️ 暂时没能生成评论内容，你可以直接带上文字再试一次，例如：「大肥鱼 朋友圈 评 1 周末愉快！」", None
 
         ok, status_code, msg = await df.interact_wcf_moment(sns_id, "comment", comment_txt)
         if ok:
             async with self._state_lock:
                 interacted = self._state.setdefault("interacted_moments", {})
-                rec = interacted.setdefault(sns_id, {"author": str(target_row.get("author") or ""), "ts": int(time.time())})
+                rec = interacted.setdefault(
+                    sns_id, {"author": str(target_row.get("author") or ""), "ts": int(time.time())}
+                )
                 rec["commented"] = True
                 rec["comment"] = comment_txt
                 self._mark_state_dirty()
@@ -459,14 +519,9 @@ class CommandMixin:
         action: str,
         arg: str = "",
     ) -> tuple[str, str | None]:
-        """Handles owner-only commands for viewing, accepting, or configuring WeChat 4.1 friend requests."""
-        if is_group:
-            return "💡 群聊里不能管理好友申请哦，请由主人在私聊中使用~", None
-
-        if not self._is_configured_owner(sender_id):
-            id_hint = self._owner_denied_id_hint(sender_id)
-            suffix = f"\n{id_hint}" if id_hint else ""
-            return f"哼，只有主人才能管理大肥鱼的微信好友申请哦~{suffix}", None
+        """Handles owner-only commands for viewing, accepting, or configuring WeChat 4.x friend requests."""
+        if is_group or not self._is_configured_owner(sender_id):
+            return self._owner_denied_msg(is_group=is_group, sender_id=sender_id, feature_name="好友管理"), None
 
         local_enabled = bool(self._state.get("auto_accept_friend_enabled", True))
         local_kw = list(self._state.get("friend_verify_keywords") or [])
@@ -489,10 +544,11 @@ class CommandMixin:
             ok, data, err_msg = await df.fetch_wcf_friend_requests()
             if not ok and not data:
                 return (
-                    f"🤝 【大肥鱼 · 微信好友申请管理】\n"
+                    f"🤝 【大肥鱼 · 微信好友管理】\n"
                     f"• 自动同意好友：{'开启 ✅' if local_enabled else '关闭 ⏸️'}\n"
                     f"• 验证词过滤：{'、'.join(local_kw) if local_kw else '无限制（收到申请自动通过）'}\n"
-                    f"• 网关状态：{err_msg or '暂未连接'}",
+                    f"• 网关状态：{err_msg or '暂未连接'}\n\n"
+                    "回复 9 设置验证词 | 回复 0 退出",
                     None,
                 )
             digest, reqs = df.format_wcf_friend_requests_digest(
@@ -500,9 +556,14 @@ class CommandMixin:
             )
             if session_key:
                 self._lru_set(self._owner_friend_requests_cache, session_key, reqs)
-            return digest, None
+            guide = (
+                f"\n\n回复数字操作（60秒有效，发 0 退出）：\n"
+                + (f"• 回复 1~{len(reqs)}：直接通过对应好友申请\n" if reqs else "")
+                + "• 回复 9：设置 / 清空自动通过验证词\n"
+                "（直达：大肥鱼 好友 同意 <序号> | 验证词 <关键词|清空>）"
+            )
+            return digest + guide, None
 
-        # action == "accept"
         target_arg = (arg or "").strip()
         req_id = ""
         target_row: dict[str, Any] = {}
@@ -520,7 +581,7 @@ class CommandMixin:
                 target_row = cached_reqs[idx - 1]
                 req_id = str(target_row.get("request_id") or "").strip()
             else:
-                return f"⚠️ 当前共有 {len(cached_reqs)} 条好友申请记录，请先发「大肥鱼 好友申请」确认序号后再试~", None
+                return f"⚠️ 当前共有 {len(cached_reqs)} 条好友申请记录，请先发「大肥鱼 好友」确认序号后再试~", None
         else:
             req_id = target_arg
             for r in cached_reqs:
@@ -530,7 +591,7 @@ class CommandMixin:
                     break
 
         if not req_id:
-            return "⚠️ 未找到对应的好友申请 ID，请先发送「大肥鱼 好友申请」查看列表~", None
+            return "⚠️ 未找到对应的好友申请 ID，请先发送「大肥鱼 好友」查看列表~", None
 
         ok, acc_data, err_msg = await df.accept_wcf_friend_request(req_id)
         nick = str(acc_data.get("nickname") or target_row.get("nickname") or "新好友").strip()
@@ -545,6 +606,808 @@ class CommandMixin:
             )
         return f"⚠️ 通过好友申请失败（{err_msg or '申请可能已过期或已处理'}）。", None
 
+    # ------------------------------------------------------------------
+    # Unified module builders (shared by direct commands and guided menus)
+    # ------------------------------------------------------------------
+    async def _build_status_text(
+        self,
+        *,
+        is_group: bool,
+        launcher_id: str,
+        sender_id: str,
+        bot_uuid: str,
+    ) -> str:
+        now_dt = datetime.now(TZ)
+        sched_dict = await self._get_or_update_daily_schedule(now_dt)
+        sched_line = df.format_daily_schedule_line(sched_dict, now_dt.hour).strip()
+
+        if is_group:
+            g = self._get_group_state(launcher_id)
+            g_mood = int(g.get("mood", 75))
+            log_str = df.format_interject_logs(self._state, bot_uuid=bot_uuid, group_id=launcher_id)
+            return (
+                f"🐟 【大肥鱼 · 本群状态】\n"
+                f"• 本群气氛：{g_mood}/100（{self._mood_label(g_mood)}）\n"
+                f"• 本群印象：{g.get('lastReason', '在群里看大家聊天')}\n"
+                + (f"📅 {sched_line}\n" if sched_line else "")
+                + f"\n{log_str}"
+            )
+
+        u = self._get_user_state(sender_id)
+        mood = int(u.get("mood", 70))
+        dims = u.get("dims", {})
+        dim_lines = []
+        for k, label in DIMS:
+            val = int(dims.get(k, 0))
+            bars = "█" * (val // 10) + "░" * (10 - (val // 10))
+            dim_lines.append(f"  {label}：{bars} {val}")
+        raw_arch = u.get("archive")
+        archive = raw_arch if isinstance(raw_arch, dict) else {}
+        total_mem = (
+            len(u.get("facts") or [])
+            + len(u.get("stable_profile") or [])
+            + len(u.get("events") or [])
+            + sum(len(v) if isinstance(v, list) else (1 if v else 0) for v in archive.values())
+        )
+        if mood < 35:
+            intimacy_stage = "冷战防御（说话别太冲哦）"
+        elif total_mem >= 8 or (total_mem >= 4 and mood >= 85):
+            intimacy_stage = "偏爱熟透 / 嘴硬心软"
+        elif total_mem >= 2 or mood >= 75:
+            intimacy_stage = "熟络上心 / 偶尔撒娇"
+        else:
+            intimacy_stage = "慢热试探 / 嘴硬观察"
+        tl = u.get("timeline", [])[-3:]
+        tl_lines = [
+            f"  - [{item.get('at')}] {item.get('mood')} ({item.get('delta'):+d})：{item.get('reason')}"
+            for item in reversed(tl)
+        ]
+        parts = [
+            f"🐟 【大肥鱼 · 状态面板】",
+            f"• 当前心情：{mood}/100（{self._mood_label(mood)}）",
+            f"• 亲密阶段：{intimacy_stage}（已攒 {total_mem} 条记忆）",
+        ]
+        if sched_line:
+            parts.append(f"📅 {sched_line}")
+        parts.append(f"💭 心底状态：{u.get('lastReason', '平平常常')}")
+        parts.append("\n📊 八维情绪：\n" + "\n".join(dim_lines))
+        if tl_lines:
+            parts.append("\n🕒 最近情绪波动：\n" + "\n".join(tl_lines))
+
+        # 仅主人私聊展示 DeepSeek 余额/粮仓与跨群搭话记录，绝不在群聊或外人私聊暴露
+        if self._is_configured_owner(sender_id):
+            api_key = self._get_config_str("deepseek_api_key", DEFAULT_API_KEY)
+            base_url = self._get_config_str("deepseek_base_url", DEFAULT_BASE_URL).rstrip("/")
+            bal = await self._get_balance_str(api_key, base_url)
+            stats = await self._record_tokens_safe(0)
+            parts.append(
+                f"\n🍚 粮仓余额：{bal} | 今日：{stats.get('today_tokens', 0)} tokens | 总计：{stats.get('total_tokens', 0)} tokens"
+            )
+            log_str = df.format_interject_logs(self._state, bot_uuid=bot_uuid, group_id=None)
+            parts.append(f"\n{log_str}")
+        return "\n".join(parts)
+
+    def _build_memory_view_text(
+        self,
+        *,
+        is_group: bool,
+        launcher_id: str,
+        sender_id: str,
+    ) -> str:
+        local_scope = f"group:{launcher_id}" if is_group else f"person:{sender_id}"
+        if is_group:
+            base_card = self._format_group_archive_card(launcher_id, self._get_group_state(launcher_id))
+        else:
+            base_card = self._format_archive_card(self._get_user_state(sender_id))
+
+        local_triggers = df.list_lorebook_entries(self._state, local_scope)
+        global_triggers = df.list_lorebook_entries(self._state, "global")
+        trig_lines: list[str] = []
+        if local_triggers:
+            trig_lines.append(f"\n🔑 精准触发记忆（{len(local_triggers)} 条，聊到关键词自动生效）：")
+            for item in local_triggers[:8]:
+                ks = "/".join(str(k) for k in (item.get("keys") or []))
+                ex = [str(k) for k in (item.get("exclude_keys") or [])]
+                ex_s = f"（排除:{'/'.join(ex)}）" if ex else ""
+                trig_lines.append(f"  • [{ks}]{ex_s} → {item.get('content', '')}")
+        if global_triggers:
+            trig_lines.append(f"\n🌐 全局公开记忆（{len(global_triggers)} 条）：")
+            for item in global_triggers[:6]:
+                ks = "/".join(str(k) for k in (item.get("keys") or []))
+                trig_lines.append(f"  • [{ks}] → {item.get('content', '')}")
+
+        menu_footer = (
+            "\n\n回复数字操作（60秒有效，发 0 退出）：\n"
+            "1. 记住新内容（支持「关键词 = 内容」精准触发）\n"
+            "2. 忘掉某条记忆\n"
+            "3. 整理归档\n"
+            "4. 重置短期对话（保留长期记忆）\n"
+            "5. 清空全部记忆"
+        )
+        return base_card + "".join(trig_lines) + menu_footer
+
+    async def _exec_memory_remember(
+        self,
+        *,
+        is_group: bool,
+        launcher_id: str,
+        sender_id: str,
+        raw_content: str,
+    ) -> str:
+        payload = (raw_content or "").strip()
+        if not payload:
+            return "要记住什么呀？普通事实直接写内容，精准触发请写「关键词1/关键词2 = 内容」~"
+
+        is_global_mem = False
+        if payload.startswith("全局 "):
+            is_global_mem = True
+            payload = payload[3:].strip()
+        elif payload.startswith("全局"):
+            cand_rest = payload[2:].strip()
+            if "=" in cand_rest or "＝" in cand_rest:
+                is_global_mem = True
+                payload = cand_rest
+
+        m_kv = re.match(r"^([^=＝]+?)\s*[=＝]\s*(.+)$", payload)
+        if m_kv:
+            if is_global_mem and (is_group or not self._is_configured_owner(sender_id)):
+                return self._owner_denied_msg(is_group=is_group, sender_id=sender_id, feature_name="全局公开记忆")
+            target_scope = "global" if is_global_mem else (f"group:{launcher_id}" if is_group else f"person:{sender_id}")
+            keys_list, excl_list = df.normalize_lorebook_keys(m_kv.group(1))
+            content_val = m_kv.group(2).strip()
+            async with self._state_lock:
+                ok_lb, status_lb, entry_lb = df.add_lorebook_entry(
+                    self._state,
+                    target_scope,
+                    keys_list,
+                    content_val,
+                    exclude_keys=excl_list,
+                )
+                if ok_lb:
+                    self._mark_state_dirty(immediate=True)
+            if not ok_lb:
+                return f"没存上：{status_lb}"
+            scope_cn = "全局公开记忆" if is_global_mem else ("本群触发记忆" if is_group else "私聊触发记忆")
+            act_cn = "更新" if status_lb == "updated" else "记下"
+            ks_show = "/".join(entry_lb.get("keys", [])) if isinstance(entry_lb, dict) else "/".join(keys_list)
+            txt_show = entry_lb.get("content", content_val) if isinstance(entry_lb, dict) else content_val
+            return f"好嘞，已{act_cn}到{scope_cn}：[{ks_show}] → {txt_show}"
+
+        if is_global_mem:
+            return "写入全局公开记忆请用精准触发格式：「大肥鱼 记忆 记住 全局 关键词 = 设定内容」"
+
+        async with self._state_lock:
+            if is_group:
+                g = self._get_group_state(launcher_id)
+                _add_dedup_fact(g.setdefault("facts", []), payload, max_len=25)
+            else:
+                u = self._get_user_state(sender_id)
+                u["hasPrivateChat"] = True
+                if _add_dedup_fact(u.setdefault("facts", []), payload, max_len=25):
+                    u["factsSinceArchive"] = int(u.get("factsSinceArchive", 0)) + 1
+            self._mark_state_dirty(immediate=True)
+        if not is_group:
+            self._flush_memory_recall_cache(sender_id)
+        if is_group:
+            return f"记进咱们群的群聊记忆里啦：「{payload}」"
+        return f"记下了记下了：「{payload}」，我记性好着呢"
+
+    async def _exec_memory_forget(
+        self,
+        *,
+        is_group: bool,
+        launcher_id: str,
+        sender_id: str,
+        raw_kw: str,
+    ) -> str:
+        kw = (raw_kw or "").strip()
+        if not kw:
+            return "请告诉我想要忘掉的关键词哦，例如：「大肥鱼 记忆 忘掉 美式」"
+
+        if kw.startswith("全局 "):
+            if is_group or not self._is_configured_owner(sender_id):
+                return self._owner_denied_msg(is_group=is_group, sender_id=sender_id, feature_name="删除全局公开记忆")
+            g_kw = kw[3:].strip()
+            async with self._state_lock:
+                cnt_g = df.remove_lorebook_entry(self._state, "global", g_kw)
+                if cnt_g > 0:
+                    self._mark_state_dirty(immediate=True)
+            if cnt_g > 0:
+                return f"好嘞，已从全局公开记忆划掉包含「{g_kw}」的 {cnt_g} 条记录~"
+            return f"全局公开记忆里没找到包含「{g_kw}」的记录呀"
+
+        kw_l = kw.lower()
+        removed_cnt = 0
+        local_scope = f"group:{launcher_id}" if is_group else f"person:{sender_id}"
+
+        def _entry_contains_kw(entry: Any) -> bool:
+            if isinstance(entry, dict):
+                txt = " ".join(
+                    str(entry.get(k) or "")
+                    for k in ("text", "content", "fact", "date", "at", "summary", "old", "replaced_by", "lesson")
+                )
+                if not txt.strip():
+                    txt = json.dumps(entry, ensure_ascii=False)
+                return kw_l in txt.lower()
+            return kw_l in str(entry).lower()
+
+        async with self._state_lock:
+            if is_group:
+                g = self._get_group_state(launcher_id)
+                for list_key in ("facts", "events"):
+                    old_items = g.get(list_key)
+                    if isinstance(old_items, list):
+                        kept_items = [x for x in old_items if not _entry_contains_kw(x)]
+                        removed_cnt += len(old_items) - len(kept_items)
+                        g[list_key] = kept_items
+                imps = g.get("member_impressions")
+                if isinstance(imps, dict):
+                    sender_imp = imps.get(sender_id)
+                    if isinstance(sender_imp, dict) and isinstance(sender_imp.get("tags"), list):
+                        old_tags = sender_imp["tags"]
+                        kept_tags = [t for t in old_tags if kw_l not in str(t).lower()]
+                        removed_cnt += len(old_tags) - len(kept_tags)
+                        sender_imp["tags"] = kept_tags
+            else:
+                u = self._get_user_state(sender_id)
+                for list_key in (
+                    "facts",
+                    "events",
+                    "stable_profile",
+                    "memories",
+                    "superseded_facts",
+                    "interaction_lessons",
+                ):
+                    old_items = u.get(list_key)
+                    if isinstance(old_items, list):
+                        kept_items = [x for x in old_items if not _entry_contains_kw(x)]
+                        removed_cnt += len(old_items) - len(kept_items)
+                        u[list_key] = kept_items
+                raw_arch = u.get("archive")
+                archive = dict(raw_arch) if isinstance(raw_arch, dict) else {}
+                arch_changed = False
+                for ak, av in list(archive.items()):
+                    if isinstance(av, list):
+                        kept_arch = [item for item in av if not _entry_contains_kw(item)]
+                        diff_arch = len(av) - len(kept_arch)
+                        if diff_arch > 0:
+                            removed_cnt += diff_arch
+                            archive[ak] = kept_arch
+                            arch_changed = True
+                    elif isinstance(av, str) and kw_l in av.lower():
+                        clauses = [c for c in re.split(r"[；;\n。]+", av) if c.strip() and kw_l not in c.lower()]
+                        archive[ak] = "；".join(clauses)
+                        removed_cnt += 1
+                        arch_changed = True
+                if arch_changed:
+                    u["archive"] = archive
+            # 同步清理同作用域下的精准触发记忆
+            removed_cnt += df.remove_lorebook_entry(self._state, local_scope, kw)
+            if removed_cnt > 0:
+                self._mark_state_dirty(immediate=True)
+        if removed_cnt > 0:
+            if not is_group:
+                self._flush_memory_recall_cache(sender_id)
+            return f"好嘞，已经把包含「{kw}」的 {removed_cnt} 条相关记忆划掉啦~"
+        return f"翻遍记忆本也没找到包含「{kw}」的记录呀（要全清空可用「大肥鱼 记忆 清空」）"
+
+    async def _exec_memory_consolidate(self, *, is_group: bool, launcher_id: str, sender_id: str) -> str:
+        if is_group:
+            async with self._state_lock:
+                g = self._get_group_state(launcher_id)
+                g["facts"] = _dedup_facts_in_place(list(g.get("facts") or []))
+                self._mark_state_dirty(immediate=True)
+            return self._format_group_archive_card(launcher_id, g)
+        api_key = self._get_config_str("deepseek_api_key", DEFAULT_API_KEY)
+        base_url = self._get_config_str("deepseek_base_url", DEFAULT_BASE_URL).rstrip("/")
+        model = self._normalize_api_model(self._get_config_str("deepseek_model", DEFAULT_MODEL))
+        _, card_msg = await self._consolidate_user_archive(
+            api_key=api_key,
+            base_url=base_url,
+            model=model,
+            user_id=sender_id,
+        )
+        return card_msg
+
+    def _exec_memory_reset(self, *, session_key: str, doc_key: tuple[str, str, str]) -> str:
+        self._reset_session(session_key, doc_key)
+        return "行啦，刚才聊的这几句翻篇了！长期记忆还留着呢（要彻底清空请发「大肥鱼 记忆 清空」）"
+
+    async def _exec_memory_clear(
+        self,
+        *,
+        is_group: bool,
+        launcher_id: str,
+        sender_id: str,
+        session_key: str,
+        doc_key: tuple[str, str, str],
+    ) -> str:
+        local_scope = f"group:{launcher_id}" if is_group else f"person:{sender_id}"
+        async with self._state_lock:
+            self._reset_session(session_key, doc_key)
+            if is_group:
+                self._state.setdefault("groups", {}).pop(launcher_id, None)
+            else:
+                self._state.get("users", {}).pop(sender_id, None)
+            books = self._state.get("lorebooks")
+            if isinstance(books, dict):
+                books.pop(local_scope, None)
+            self._mark_state_dirty(immediate=True)
+        if not is_group:
+            self._flush_memory_recall_cache(sender_id)
+        if is_group:
+            return "行，本群的群聊记忆和刚才聊的话已经全部清空重置啦（大家的私聊记忆不受影响）"
+        return "行，关于你的长期记忆、触发设定和刚才聊的话全都清空重置啦，咱们重新认识"
+
+    # ------------------------------------------------------------------
+    # Guided numeric menu dispatcher (zero LLM cost, sender-scoped)
+    # ------------------------------------------------------------------
+    async def _handle_pending_menu(
+        self,
+        event_ctx: context.EventContext,
+        *,
+        is_group: bool,
+        launcher_id: str,
+        sender_id: str,
+        session_key: str,
+        doc_key: tuple[str, str, str],
+        bot_uuid: str,
+        raw_input: str,
+    ) -> bool:
+        entry = self._get_pending_menu(session_key, sender_id)
+        if not entry:
+            return False
+
+        menu = str(entry.get("menu") or "")
+        data = dict(entry.get("data") or {})
+        choice = (raw_input or "").strip()
+        if not choice:
+            return False
+
+        target_id = launcher_id if is_group else sender_id
+        scope = ui.scope_key(is_group, target_id)
+        settings = self._settings_for(target_id, is_group=is_group)
+        owner_ids = self._get_config_str("owner_ids", DEFAULT_OWNER_IDS)
+
+        # ---- Text-input waiting states ----
+        if menu in _WAIT_INPUT_MENUS:
+            if choice in ("0", "取消", "退出"):
+                if menu in ("memory_add_wait", "memory_forget_wait"):
+                    self._set_pending_menu(session_key, sender_id, "memory")
+                    await self._reply(event_ctx, self._build_memory_view_text(is_group=is_group, launcher_id=launcher_id, sender_id=sender_id))
+                elif menu in ("moments_post_wait", "moments_comment_wait", "moments_reply_wait"):
+                    self._set_pending_menu(session_key, sender_id, "moments")
+                    await self._reply(event_ctx, "已取消当前输入，可继续回复朋友圈编号或发 0 退出~")
+                elif menu == "friends_kw_wait":
+                    self._set_pending_menu(session_key, sender_id, "friends")
+                    await self._reply(event_ctx, "已取消设置验证词，可继续回复编号或发 0 退出~")
+                else:
+                    self._clear_pending_menu(session_key, sender_id)
+                    await self._reply(event_ctx, "已退出菜单~")
+                return True
+
+            self._clear_pending_menu(session_key, sender_id)
+            if menu == "memory_add_wait":
+                msg = await self._exec_memory_remember(
+                    is_group=is_group, launcher_id=launcher_id, sender_id=sender_id, raw_content=choice
+                )
+                await self._reply(event_ctx, msg)
+                return True
+            if menu == "memory_forget_wait":
+                msg = await self._exec_memory_forget(
+                    is_group=is_group, launcher_id=launcher_id, sender_id=sender_id, raw_kw=choice
+                )
+                await self._reply(event_ctx, msg)
+                return True
+            if menu == "moments_post_wait":
+                topic = "" if choice in ("随机", "跳过", "自动") else choice
+                card_txt, meme_b64 = await self._generate_and_post_moment(topic)
+                await self._reply(event_ctx, card_txt, meme_b64 if settings["meme_enabled"] else None)
+                return True
+            if menu == "moments_comment_wait":
+                idx_num = int(data.get("moment_index", 1))
+                custom_txt = "" if choice in ("自动", "随机", "跳过") else choice
+                msg_txt, meme_b64 = await self._handle_owner_moment_interaction_cmd(
+                    is_group=is_group,
+                    sender_id=sender_id,
+                    session_key=session_key,
+                    action="comment",
+                    index_num=idx_num,
+                    custom_comment=custom_txt,
+                )
+                await self._reply(event_ctx, msg_txt, meme_b64 if settings["meme_enabled"] else None)
+                return True
+            if menu == "moments_reply_wait":
+                idx_num = int(data.get("moment_index", 1))
+                c_idx = int(data.get("comment_index", 1))
+                custom_txt = "" if choice in ("自动", "随机", "跳过") else choice
+                msg_txt, meme_b64 = await self._handle_owner_moment_interaction_cmd(
+                    is_group=is_group,
+                    sender_id=sender_id,
+                    session_key=session_key,
+                    action="comment",
+                    index_num=idx_num,
+                    comment_index=c_idx,
+                    custom_comment=custom_txt,
+                )
+                await self._reply(event_ctx, msg_txt, meme_b64 if settings["meme_enabled"] else None)
+                return True
+            if menu == "friends_kw_wait":
+                msg_txt, meme_b64 = await self._handle_owner_friend_request_cmd(
+                    is_group=is_group,
+                    sender_id=sender_id,
+                    session_key=session_key,
+                    action="keywords",
+                    arg=choice,
+                )
+                await self._reply(event_ctx, msg_txt, meme_b64 if settings["meme_enabled"] else None)
+                return True
+            return False
+
+        # ---- Numeric selection states ----
+        # Moments menu also allows quick "发" shortcut
+        if menu == "moments" and choice in ("发", "发朋友圈"):
+            self._set_pending_menu(session_key, sender_id, "moments_post_wait")
+            await self._reply(event_ctx, "✍️ 请直接发送朋友圈主题（回复「随机」由大肥鱼自由发挥，发 0 取消）：")
+            return True
+
+        # Non-numeric normal chat silently closes the menu so conversation is never stuck
+        if choice not in ("退出", "取消") and not choice.isdigit():
+            self._clear_pending_menu(session_key, sender_id)
+            return False
+
+        if choice in ("0", "退出", "取消"):
+            if menu in ("settings_profile", "settings_mode", "settings_global"):
+                self._set_pending_menu(session_key, sender_id, "settings")
+                await self._reply(event_ctx, ui.settings_text(self._state, scope))
+                return True
+            if menu == "memory_clear_confirm":
+                self._set_pending_menu(session_key, sender_id, "memory")
+                await self._reply(event_ctx, self._build_memory_view_text(is_group=is_group, launcher_id=launcher_id, sender_id=sender_id))
+                return True
+            if menu == "moments_item":
+                self._set_pending_menu(session_key, sender_id, "moments")
+                await self._reply(event_ctx, "已返回朋友圈菜单：可继续回复动态编号 1~8、回复「发」发新动态，或发 0 退出~")
+                return True
+            if menu == "moments_reply_pick":
+                rows = self._owner_moments_cache.get(session_key) or []
+                idx_num = int(data.get("moment_index", 1))
+                if rows and 1 <= idx_num <= len(rows):
+                    self._set_pending_menu(session_key, sender_id, "moments_item", {"moment_index": idx_num})
+                    await self._reply(event_ctx, self._format_moment_item_menu(rows, idx_num))
+                else:
+                    self._clear_pending_menu(session_key, sender_id)
+                    await self._reply(event_ctx, "已退出菜单~")
+                return True
+            self._clear_pending_menu(session_key, sender_id)
+            await self._reply(event_ctx, "已退出菜单~")
+            return True
+
+        num = int(choice)
+
+        # Disabled group only allows navigating root -> settings and settings submenu
+        group_enabled = (not is_group) or (
+            settings["enabled"] and launcher_id in (self._state.get("enabled_groups") or [])
+        )
+
+        if menu == "root":
+            if num == 2:
+                self._set_pending_menu(session_key, sender_id, "settings")
+                await self._reply(event_ctx, ui.settings_text(self._state, scope))
+                return True
+            if is_group and not group_enabled:
+                await self._reply(event_ctx, "本群尚未启用大肥鱼，请先回复 2 进入设置开启（或发 0 退出）")
+                return True
+            if num == 1:
+                self._clear_pending_menu(session_key, sender_id)
+                await self._reply(
+                    event_ctx,
+                    await self._build_status_text(
+                        is_group=is_group, launcher_id=launcher_id, sender_id=sender_id, bot_uuid=bot_uuid
+                    ),
+                )
+                return True
+            if num == 3:
+                self._set_pending_menu(session_key, sender_id, "memory")
+                await self._reply(
+                    event_ctx,
+                    self._build_memory_view_text(is_group=is_group, launcher_id=launcher_id, sender_id=sender_id),
+                )
+                return True
+            if num == 4:
+                msg_txt, meme_b64 = await self._browse_and_roast_moments(
+                    is_group=is_group, sender_id=sender_id, session_key=session_key
+                )
+                if not is_group and self._is_configured_owner(sender_id):
+                    self._set_pending_menu(session_key, sender_id, "moments")
+                else:
+                    self._clear_pending_menu(session_key, sender_id)
+                await self._reply(event_ctx, msg_txt, meme_b64 if settings["meme_enabled"] else None)
+                return True
+            if num == 5:
+                msg_txt, meme_b64 = await self._handle_owner_friend_request_cmd(
+                    is_group=is_group, sender_id=sender_id, session_key=session_key, action="list"
+                )
+                if not is_group and self._is_configured_owner(sender_id):
+                    self._set_pending_menu(session_key, sender_id, "friends")
+                else:
+                    self._clear_pending_menu(session_key, sender_id)
+                await self._reply(event_ctx, msg_txt, meme_b64 if settings["meme_enabled"] else None)
+                return True
+            await self._reply(event_ctx, "请输入 1~5 选择模块，或发 0 退出菜单~")
+            return True
+
+        if menu == "settings":
+            if num == 1:
+                self._set_pending_menu(session_key, sender_id, "settings_profile")
+                await self._reply(event_ctx, ui.settings_profile_menu_text(self._state, scope))
+                return True
+            if num == 2:
+                self._set_pending_menu(session_key, sender_id, "settings_mode")
+                await self._reply(event_ctx, ui.settings_mode_menu_text(self._state, scope))
+                return True
+            if num in (3, 4, 5):
+                key_map = {3: "enabled", 4: "voice_reply_enabled", 5: "meme_enabled"}
+                target_key = key_map[num]
+                cfg_now = ui.effective_settings(self._state, scope)
+                if target_key == "enabled":
+                    cur_val = cfg_now["enabled"] and (not is_group or target_id in (self._state.get("enabled_groups") or []))
+                else:
+                    cur_val = bool(cfg_now.get(target_key, True))
+                async with self._state_lock:
+                    reply_msg, changed = ui.apply_setting(
+                        self._state,
+                        action="set",
+                        key=target_key,
+                        value=not cur_val,
+                        required_scope="conversation",
+                        is_group=is_group,
+                        target_id=target_id,
+                        sender_id=sender_id,
+                        owner_ids=owner_ids,
+                    )
+                    if changed:
+                        self._mark_state_dirty(immediate=True)
+                self._set_pending_menu(session_key, sender_id, "settings")
+                await self._reply(event_ctx, reply_msg)
+                return True
+            if num == 6 and not is_group:
+                if not self._is_configured_owner(sender_id):
+                    self._clear_pending_menu(session_key, sender_id)
+                    await self._reply(
+                        event_ctx,
+                        self._owner_denied_msg(is_group=False, sender_id=sender_id, feature_name="全局设置"),
+                    )
+                    return True
+                self._set_pending_menu(session_key, sender_id, "settings_global")
+                await self._reply(event_ctx, ui.settings_global_menu_text(self._state))
+                return True
+            max_opt = 5 if is_group else 6
+            await self._reply(event_ctx, f"请输入 1~{max_opt} 选择设置项，或发 0 退出~")
+            return True
+
+        if menu == "settings_profile":
+            prof_map = {1: "安静", 2: "均衡", 3: "热闹"}
+            if num in prof_map:
+                async with self._state_lock:
+                    reply_msg, changed = ui.apply_setting(
+                        self._state,
+                        action="profile",
+                        key="",
+                        value=prof_map[num],
+                        required_scope="conversation",
+                        is_group=is_group,
+                        target_id=target_id,
+                        sender_id=sender_id,
+                        owner_ids=owner_ids,
+                    )
+                    if changed:
+                        self._mark_state_dirty(immediate=True)
+                self._set_pending_menu(session_key, sender_id, "settings")
+                await self._reply(event_ctx, reply_msg)
+                return True
+            await self._reply(event_ctx, "请输入 1（安静）、2（均衡）、3（热闹），或发 0 返回设置~")
+            return True
+
+        if menu == "settings_mode":
+            mode_map = {1: "live", 2: "sweet"}
+            if num in mode_map:
+                async with self._state_lock:
+                    reply_msg, changed = ui.apply_setting(
+                        self._state,
+                        action="set",
+                        key="mode",
+                        value=mode_map[num],
+                        required_scope="conversation",
+                        is_group=is_group,
+                        target_id=target_id,
+                        sender_id=sender_id,
+                        owner_ids=owner_ids,
+                    )
+                    if changed:
+                        self._mark_state_dirty(immediate=True)
+                self._set_pending_menu(session_key, sender_id, "settings")
+                await self._reply(event_ctx, reply_msg)
+                return True
+            await self._reply(event_ctx, "请输入 1（活人）或 2（甜宠），或发 0 返回设置~")
+            return True
+
+        if menu == "settings_global":
+            g_map = {
+                1: ("auto_moments_enabled", False),
+                2: ("moments_auto_interact_enabled", False),
+                3: ("auto_accept_friend_enabled", True),
+            }
+            if num in g_map:
+                g_key, g_default = g_map[num]
+                cur_val = bool(self._state.get(g_key, g_default))
+                async with self._state_lock:
+                    reply_msg, changed = ui.apply_setting(
+                        self._state,
+                        action="set",
+                        key=g_key,
+                        value=not cur_val,
+                        required_scope="global",
+                        is_group=is_group,
+                        target_id=target_id,
+                        sender_id=sender_id,
+                        owner_ids=owner_ids,
+                    )
+                    if changed:
+                        self._mark_state_dirty(immediate=True)
+                if changed:
+                    self._set_pending_menu(session_key, sender_id, "settings_global")
+                    await self._reply(event_ctx, f"{reply_msg}\n\n{ui.settings_global_menu_text(self._state)}")
+                else:
+                    self._clear_pending_menu(session_key, sender_id)
+                    await self._reply(event_ctx, reply_msg)
+                return True
+            await self._reply(event_ctx, "请输入 1~3 切换全局开关，或发 0 返回设置~")
+            return True
+
+        if menu == "memory":
+            if num == 1:
+                self._set_pending_menu(session_key, sender_id, "memory_add_wait")
+                await self._reply(
+                    event_ctx,
+                    "✏️ 请直接发送要记住的内容（发 0 取消）：\n"
+                    "• 普通事实：直接发句子（如：我改喝燕麦拿铁了）\n"
+                    "• 精准触发：发「关键词1/关键词2 = 设定内容」（主人私聊加「全局 」写公开设定）",
+                )
+                return True
+            if num == 2:
+                self._set_pending_menu(session_key, sender_id, "memory_forget_wait")
+                await self._reply(event_ctx, "🗑️ 请直接发送要忘掉的关键词（发 0 取消）：")
+                return True
+            if num == 3:
+                self._clear_pending_menu(session_key, sender_id)
+                card = await self._exec_memory_consolidate(is_group=is_group, launcher_id=launcher_id, sender_id=sender_id)
+                await self._reply(event_ctx, card)
+                return True
+            if num == 4:
+                self._clear_pending_menu(session_key, sender_id)
+                await self._reply(event_ctx, self._exec_memory_reset(session_key=session_key, doc_key=doc_key))
+                return True
+            if num == 5:
+                self._set_pending_menu(session_key, sender_id, "memory_clear_confirm")
+                scope_cn = "本群全部长期记忆与短期对话" if is_group else "关于你的全部长期记忆、触发设定与短期对话"
+                await self._reply(event_ctx, f"⚠️ 确认清空{scope_cn}吗？\n1. 确认清空\n0. 返回取消")
+                return True
+            await self._reply(event_ctx, "请输入 1~5 选择记忆操作，或发 0 退出~")
+            return True
+
+        if menu == "memory_clear_confirm":
+            if num == 1:
+                self._clear_pending_menu(session_key, sender_id)
+                msg = await self._exec_memory_clear(
+                    is_group=is_group,
+                    launcher_id=launcher_id,
+                    sender_id=sender_id,
+                    session_key=session_key,
+                    doc_key=doc_key,
+                )
+                await self._reply(event_ctx, msg)
+                return True
+            await self._reply(event_ctx, "回复 1 确认清空，回复 0 返回取消~")
+            return True
+
+        if menu == "moments":
+            rows = self._owner_moments_cache.get(session_key) or []
+            if 1 <= num <= len(rows):
+                self._set_pending_menu(session_key, sender_id, "moments_item", {"moment_index": num})
+                await self._reply(event_ctx, self._format_moment_item_menu(rows, num))
+                return True
+            await self._reply(event_ctx, f"当前列表共 {len(rows)} 条，请回复 1~{len(rows)}、回复「发」发新动态，或发 0 退出~")
+            return True
+
+        if menu == "moments_item":
+            rows = self._owner_moments_cache.get(session_key) or []
+            idx_num = int(data.get("moment_index", 1))
+            if not rows or not (1 <= idx_num <= len(rows)):
+                self._clear_pending_menu(session_key, sender_id)
+                await self._reply(event_ctx, "朋友圈列表已过期，请发「大肥鱼 朋友圈」重新加载~")
+                return True
+            if num == 1:
+                self._clear_pending_menu(session_key, sender_id)
+                msg_txt, meme_b64 = await self._handle_owner_moment_interaction_cmd(
+                    is_group=is_group,
+                    sender_id=sender_id,
+                    session_key=session_key,
+                    action="like",
+                    index_num=idx_num,
+                )
+                await self._reply(event_ctx, msg_txt, meme_b64 if settings["meme_enabled"] else None)
+                return True
+            if num == 2:
+                self._set_pending_menu(session_key, sender_id, "moments_comment_wait", {"moment_index": idx_num})
+                await self._reply(event_ctx, f"💬 请发送要给第 #{idx_num} 条朋友圈留的评论（发「自动」由大肥鱼自由发挥，发 0 取消）：")
+                return True
+            if num == 3:
+                comments = [c for c in (rows[idx_num - 1].get("comments") or []) if isinstance(c, dict)]
+                if not comments:
+                    await self._reply(event_ctx, "这条动态暂时还没有评论可以回复，请选 1 点赞、2 评论，或发 0 返回~")
+                    return True
+                self._set_pending_menu(session_key, sender_id, "moments_reply_pick", {"moment_index": idx_num})
+                await self._reply(event_ctx, self._format_moment_comments_pick(rows, idx_num))
+                return True
+            await self._reply(event_ctx, "请输入 1（点赞）、2（评论）、3（回复评论），或发 0 返回~")
+            return True
+
+        if menu == "moments_reply_pick":
+            rows = self._owner_moments_cache.get(session_key) or []
+            idx_num = int(data.get("moment_index", 1))
+            comments = (
+                [c for c in (rows[idx_num - 1].get("comments") or []) if isinstance(c, dict)]
+                if rows and 1 <= idx_num <= len(rows)
+                else []
+            )
+            if 1 <= num <= len(comments):
+                self._set_pending_menu(
+                    session_key,
+                    sender_id,
+                    "moments_reply_wait",
+                    {"moment_index": idx_num, "comment_index": num},
+                )
+                cnick = str(comments[num - 1].get("nickname") or comments[num - 1].get("username") or "好友").strip()
+                await self._reply(
+                    event_ctx,
+                    f"💬 请发送要原生回复给「{cnick}」（评论 #{num}）的内容（发「自动」由大肥鱼自由发挥，发 0 取消）：",
+                )
+                return True
+            await self._reply(event_ctx, f"请输入 1~{len(comments)} 选择评论，或发 0 返回~")
+            return True
+
+        if menu == "friends":
+            if num == 9:
+                self._set_pending_menu(session_key, sender_id, "friends_kw_wait")
+                await self._reply(event_ctx, "🔑 请发送自动通过好友的验证关键词（多个用空格分隔，发「清空」恢复无限制，发 0 取消）：")
+                return True
+            cached_reqs = self._owner_friend_requests_cache.get(session_key) or []
+            if 1 <= num <= len(cached_reqs):
+                self._clear_pending_menu(session_key, sender_id)
+                msg_txt, meme_b64 = await self._handle_owner_friend_request_cmd(
+                    is_group=is_group,
+                    sender_id=sender_id,
+                    session_key=session_key,
+                    action="accept",
+                    arg=str(num),
+                )
+                await self._reply(event_ctx, msg_txt, meme_b64 if settings["meme_enabled"] else None)
+                return True
+            await self._reply(
+                event_ctx,
+                f"当前共 {len(cached_reqs)} 条好友申请，请回复 1~{len(cached_reqs)} 通过申请、回复 9 设置验证词，或发 0 退出~"
+                if cached_reqs
+                else "当前暂无待处理申请，请回复 9 设置验证词，或发 0 退出~",
+            )
+            return True
+
+        self._clear_pending_menu(session_key, sender_id)
+        return False
+
+    # ------------------------------------------------------------------
+    # Group wake & continuation checks
+    # ------------------------------------------------------------------
     @staticmethod
     def _should_ignore_plugin_command(text: str) -> bool:
         if not text:
@@ -620,7 +1483,6 @@ class CommandMixin:
             return False
         if self._should_ignore_plugin_command(s):
             return False
-        # Skip if the message explicitly @-mentions another group member (and not the bot)
         has_at_comp = False
         if msg_chain:
             try:
@@ -638,14 +1500,10 @@ class CommandMixin:
         last_speaker = str(conv.get("last_speaker_id", ""))
         active_speakers: set[str] = conv.get("active_speakers") or set()
         quiet_speakers: set[str] = conv.get("quiet_speakers") or set()
-        # 1) Golden Window (90s): the same person (or active participant) who just chatted with Dafeiyu follows up
         if (sender_id == last_speaker or sender_id in active_speakers) and elapsed <= 90.0:
             return True
-        # 2) Hot Group Window (60s): another group member speaks after Dafeiyu (unless already judged off-topic)
         if elapsed <= 60.0 and sender_id not in quiet_speakers:
             return True
-        # 3) Discussion / Topic-Echo Window (up to 120s): group members explicitly discussing Dafeiyu
-        #    or echoing a substantive topic word from Dafeiyu's last reply (e.g. "除了火锅勒")
         discussion_kws = (
             "这家伙", "这货", "这鱼", "肥鱼", "鲸鱼", "鲸鱼娘", "小鲸鱼",
             "机器人", "AI", "ai", "人机",
@@ -695,7 +1553,6 @@ class CommandMixin:
                 pass
         s = (raw_text or "").strip()
         s_safe = _strip_urls_emails_and_paths_for_wake(s)
-        # Match explicit @<bot> anywhere in the message (leading, middle, or trailing, e.g. "三个人一起吃的@Free ")
         for m_name in re.findall(r"(?<![A-Za-z0-9._%+-])@([^\s\u2005,，:：？\?!！]+)", s_safe):
             if m_name.lower() in bot_names or any(w in m_name for w in ("大肥鱼", "鲸鱼娘", "小鲸鱼", "鲸鱼人设", "肥鱼")):
                 return True
@@ -721,8 +1578,6 @@ class CommandMixin:
                     if is_ascii_bn
                     else rf"^(?:{esc_bn})(?:[,，:：？\?!！\s]|$)"
                 )
-                # Trailing non-@ name address: ASCII bot names require explicit punctuation (", Free?") to
-                # avoid false positives on ordinary English ("I am free"); CJK names accept space or punctuation.
                 tail_pat = (
                     rf"[,，:：]\s*(?:{esc_bn})(?![A-Za-z0-9_])[,，:：？\?!！\s]*$"
                     if is_ascii_bn
@@ -736,17 +1591,16 @@ class CommandMixin:
 
     @staticmethod
     def _is_explicit_at_wake(message_chain: Any, raw_text: str, raw_source_obj: Any = None) -> bool:
-        """True only for explicit platform `is_at`, bot `At` component, or `@<bot>` mention."""
         if isinstance(raw_source_obj, dict) and bool(raw_source_obj.get("is_at")):
             return True
-        bot_names = tuple(str(n).strip().lower() for n in df.get_dynamic_bot_names() if str(n).strip())
+        bot_names = {n.lower() for n in df.get_dynamic_bot_names()} | {"大肥鱼", "鲸鱼娘", "小鲸鱼", "鲸鱼人设", "肥鱼"}
         if message_chain:
             try:
                 for comp in message_chain:
                     if isinstance(comp, platform_message.At):
                         target = str(
                             getattr(comp, "target", "")
-                            or getattr(comp, "member_id", "")
+                            or getattr(comp, "id", "")
                             or getattr(comp, "user_id", "")
                             or ""
                         ).strip().lower()
@@ -774,7 +1628,6 @@ class CommandMixin:
 
     @classmethod
     def _is_explicit_unmute_wake(cls, message_chain: Any, raw_text: str, raw_source_obj: Any = None) -> bool:
-        """During 30-min mute cooldown, only unmute on explicit @bot or leading `^(?:@|<bot_name>)`."""
         if cls._is_explicit_at_wake(message_chain, raw_text, raw_source_obj):
             return True
         s = (raw_text or "").strip()
@@ -809,7 +1662,6 @@ class CommandMixin:
                 continue
             esc = re.escape(bn_str)
             is_ascii_bn = bn_str.isascii() and any(ch.isalnum() for ch in bn_str)
-            # Strip @<bot_name> or @<bot_wxid> anywhere in the message (e.g. "三个人一起吃的@Free " or "真的吗@Free？")
             at_pat = (
                 rf"(?<![A-Za-z0-9._%+-])@(?:{esc})(?![A-Za-z0-9_])[\s\u2005,，:：]*"
                 if is_ascii_bn
@@ -826,7 +1678,9 @@ class CommandMixin:
         s = re.sub(r"[ \t]{2,}", " ", s)
         return re.sub(r"[ \t]+([？\?!！,，。:：])", r"\1", s).strip()
 
-
+    # ------------------------------------------------------------------
+    # Unified 6-module command dispatcher (strict `大肥鱼 <模块> [动作]`)
+    # ------------------------------------------------------------------
     async def _dispatch_prefix_command(
         self,
         event_ctx: context.EventContext,
@@ -843,663 +1697,200 @@ class CommandMixin:
         has_cmd_wake: bool,
         effective_text: str,
     ) -> tuple[bool, str]:
-        """Unified prefix command dispatcher (``大肥鱼|鲸鱼娘|小鲸鱼|鲸鱼人设`` + sub-command).
-
-        Covers voice, memes, moments (strict owner auth for real WeChat Moments), friend requests,
-        fish-pond likes, manual speak-up, mood panel, memory (记住 / 忘掉 / 整理档案 / 记忆 / 失忆),
-        balance, interjection logs, meme library, music and session reset.
-
-        Returns ``(handled, effective_text)``. ``handled`` means a reply was produced (or the turn is
-        otherwise finished) and the chat pipeline must stop; ``effective_text`` may be rewritten, e.g.
-        the group ``搭话`` command turns into a prompt for the normal reply path.
+        """Handles the 4 non-settings top-level modules (`状态`, `记忆`, `朋友圈`, `好友`)
+        plus natural-language music playback (`来首歌`/`我想听`).
+        (`帮助` and `设置` are handled earlier so they work even in disabled groups.)
         """
-        # 1. 手动语音（设置开关已由统一设置入口处理）
-        if has_cmd_wake and cmd_body.startswith("语音 "):
-            tts_txt = re.sub(r"^语音\s*", "", cmd_body).strip()
-            if tts_txt:
-                sf_key = self._get_config_str("siliconflow_api_key", DEFAULT_SF_API_KEY)
-                target_recv = launcher_id if is_group else sender_id
-                ok_v = await self._synthesize_and_send_voice(target_recv, tts_txt, sf_api_key=sf_key)
-                if ok_v:
-                    self._record_bot_sent(tts_txt, session_key)
-                    event_ctx.prevent_default()
-                else:
-                    await self._reply(event_ctx, tts_txt)
-                return True, effective_text
-
-        # 2. Meme / Sticker commands (yyh-001/dsh-meme 24 Dafeiyu memes)
-        if has_cmd_wake and cmd_body in ("表情包", "斗图", "表情"):
-            all_tags = "、".join(MEME_MAP.keys())
-            pick_tag = random.choice(list(self._memes_b64.keys())) if self._memes_b64 else "干饭"
-            b64 = self._memes_b64.get(pick_tag)
-            msg = (
-                f"🎨 大肥鱼官方表情包图库（dsh-meme 24张）\n"
-                f"随机投喂一张：【{pick_tag}】\n\n"
-                f"📌 全部可用表情（共 {len(MEME_MAP)} 款）：\n{all_tags}\n\n"
-                f"💡 发送「大肥鱼 表情 <名称>」（如：大肥鱼 表情 干饭）即可指定发送；日常聊天也会根据心情自动配图！"
+        # 1. 大肥鱼 状态
+        if has_cmd_wake and cmd_body == "状态":
+            self._clear_pending_menu(session_key, sender_id)
+            msg = await self._build_status_text(
+                is_group=is_group, launcher_id=launcher_id, sender_id=sender_id, bot_uuid=bot_uuid
             )
-            await self._reply(event_ctx, msg, b64)
+            await self._reply(event_ctx, msg)
             return True, effective_text
 
-        if has_cmd_wake and (cmd_body.startswith("表情 ") or cmd_body.startswith("发图 ")):
-            q_name = re.sub(r"^(?:表情|发图)\s*", "", cmd_body).strip()
-            resolved = self._resolve_meme_b64(q_name)
-            if resolved:
-                tag_hit, b64 = resolved
-                await self._reply(event_ctx, "", b64)
-            else:
-                all_tags = "、".join(MEME_MAP.keys())
-                await self._reply(event_ctx, f"没找到「{q_name}」这张表情包哦，目前有这 24 张：{all_tags}")
-            return True, effective_text
-
-        # 3. Moments / Cyber Feed commands (strict U-01 owner auth for real WeChat Moments)
-        if has_cmd_wake and (
-            cmd_body in ("发朋友圈", "写朋友圈")
-            or cmd_body.startswith("发朋友圈 ")
-            or cmd_body.startswith("写朋友圈 ")
-        ):
-            if is_group:
+        # 2. 大肥鱼 记忆 [记住 / 忘掉 / 整理 / 重置 / 清空]
+        if has_cmd_wake and (cmd_body == "记忆" or cmd_body.startswith("记忆 ")):
+            raw_after_wake = re.sub(r"^(?:@[^\s\u2005]+[\s\u2005]*)*大肥鱼\s*记忆\s*", "", effective_text.strip()).strip()
+            if not raw_after_wake:
+                self._set_pending_menu(session_key, sender_id, "memory")
                 await self._reply(
                     event_ctx,
-                    "真实微信朋友圈发布仅限号主在私聊里操作哦~ 群里看鱼塘假想动态可发「大肥鱼 朋友圈」。",
+                    self._build_memory_view_text(is_group=is_group, launcher_id=launcher_id, sender_id=sender_id),
                 )
                 return True, effective_text
-            if not self._is_configured_owner(sender_id):
-                id_hint = self._owner_denied_id_hint(sender_id)
-                if id_hint:
-                    await self._reply(
-                        event_ctx,
-                        f"发真实朋友圈仅限主人私聊可用，目前插件配置尚未填写 owner_ids。{id_hint}",
-                    )
-                else:
-                    await self._reply(event_ctx, "哼，发真实朋友圈可是主人的专属权限，外人使唤不动本鱼~")
+
+            self._clear_pending_menu(session_key, sender_id)
+            if raw_after_wake == "整理":
+                card = await self._exec_memory_consolidate(is_group=is_group, launcher_id=launcher_id, sender_id=sender_id)
+                await self._reply(event_ctx, card)
                 return True, effective_text
-            topic = re.sub(
-                r"^(?:@[^\s\u2005]+[\s\u2005]*)*(?:大肥鱼|鲸鱼娘|小鲸鱼|鲸鱼人设)\s*(?:发朋友圈|写朋友圈)\s*",
-                "",
-                effective_text.strip(),
-            ).strip()
-            card_txt, meme_b64 = await self._generate_and_post_moment(topic)
-            await self._reply(event_ctx, card_txt, meme_b64)
-            return True, effective_text
-
-        if (has_cmd_wake and cmd_body in ("朋友圈", "鱼塘朋友圈")) or cmd_norm == "鱼塘朋友圈":
-            lines, meme_b64 = self._format_fish_pond_wall()
-            lines.append("💡 发「大肥鱼 点赞鱼塘」（或「大肥鱼 点赞」）给鱼塘动态点赞；号主私聊发「大肥鱼 发朋友圈 [主题]」可发真实朋友圈！")
-            await self._reply(event_ctx, "\n".join(lines), meme_b64 if settings["meme_enabled"] else None)
-            return True, effective_text
-
-        if (has_cmd_wake and cmd_body in ("刷朋友圈", "看朋友圈", "看看朋友圈")) or cmd_norm == "刷朋友圈":
-            msg_txt, meme_b64 = await self._browse_and_roast_moments(
-                is_group=is_group, sender_id=sender_id, session_key=session_key
-            )
-            await self._reply(event_ctx, msg_txt, meme_b64 if settings["meme_enabled"] else None)
-            return True, effective_text
-
-        m_like_idx = (
-            re.match(r"^(?:点赞朋友圈|赞朋友圈|给朋友圈点赞)\s+(\d+)$", cmd_body)
-            if has_cmd_wake
-            else None
-        )
-        if m_like_idx:
-            msg_txt, meme_b64 = await self._handle_owner_moment_interaction_cmd(
-                is_group=is_group,
-                sender_id=sender_id,
-                session_key=session_key,
-                action="like",
-                index_num=int(m_like_idx.group(1)),
-            )
-            await self._reply(event_ctx, msg_txt, meme_b64 if settings["meme_enabled"] else None)
-            return True, effective_text
-
-        m_reply_comment_idx = (
-            re.match(r"^(?:回复朋友圈|回评朋友圈|回复评论)\s+(\d+)\s+(\d+)(?:\s+(.+))?$", cmd_body)
-            if has_cmd_wake
-            else None
-        )
-        if m_reply_comment_idx:
-            msg_txt, meme_b64 = await self._handle_owner_moment_interaction_cmd(
-                is_group=is_group,
-                sender_id=sender_id,
-                session_key=session_key,
-                action="comment",
-                index_num=int(m_reply_comment_idx.group(1)),
-                comment_index=int(m_reply_comment_idx.group(2)),
-                custom_comment=(m_reply_comment_idx.group(3) or "").strip(),
-            )
-            await self._reply(event_ctx, msg_txt, meme_b64 if settings["meme_enabled"] else None)
-            return True, effective_text
-
-        m_comment_idx = (
-            re.match(r"^(?:评论朋友圈|评朋友圈|回复朋友圈)\s+(\d+)(?:\s+(.+))?$", cmd_body)
-            if has_cmd_wake
-            else None
-        )
-        if m_comment_idx:
-            msg_txt, meme_b64 = await self._handle_owner_moment_interaction_cmd(
-                is_group=is_group,
-                sender_id=sender_id,
-                session_key=session_key,
-                action="comment",
-                index_num=int(m_comment_idx.group(1)),
-                custom_comment=(m_comment_idx.group(2) or "").strip(),
-            )
-            await self._reply(event_ctx, msg_txt, meme_b64 if settings["meme_enabled"] else None)
-            return True, effective_text
-
-        if has_cmd_wake and cmd_body in ("好友申请", "查看好友申请", "好友请求"):
-            msg_txt, meme_b64 = await self._handle_owner_friend_request_cmd(
-                is_group=is_group,
-                sender_id=sender_id,
-                session_key=session_key,
-                action="list",
-            )
-            await self._reply(event_ctx, msg_txt, meme_b64 if settings["meme_enabled"] else None)
-            return True, effective_text
-
-        m_accept_friend = (
-            re.match(r"^(?:同意好友|通过好友|接受好友|同意好友申请|通过好友申请)\s+(\S+)$", cmd_body)
-            if has_cmd_wake
-            else None
-        )
-        if m_accept_friend:
-            msg_txt, meme_b64 = await self._handle_owner_friend_request_cmd(
-                is_group=is_group,
-                sender_id=sender_id,
-                session_key=session_key,
-                action="accept",
-                arg=m_accept_friend.group(1).strip(),
-            )
-            await self._reply(event_ctx, msg_txt, meme_b64 if settings["meme_enabled"] else None)
-            return True, effective_text
-
-        m_friend_kw = (
-            re.match(r"^(?:好友验证词|好友关键词|自动好友关键词)\s+(.+)$", cmd_body)
-            if has_cmd_wake
-            else None
-        )
-        if m_friend_kw:
-            msg_txt, meme_b64 = await self._handle_owner_friend_request_cmd(
-                is_group=is_group,
-                sender_id=sender_id,
-                session_key=session_key,
-                action="keywords",
-                arg=m_friend_kw.group(1).strip(),
-            )
-            await self._reply(event_ctx, msg_txt, meme_b64 if settings["meme_enabled"] else None)
-            return True, effective_text
-
-        # U-06: Disambiguate "点赞朋友圈" (no index) from Fish Pond "点赞" / "点赞鱼塘"
-        if has_cmd_wake and cmd_body in ("点赞朋友圈", "赞朋友圈", "给朋友圈点赞"):
-            await self._reply(
-                event_ctx,
-                "如果要给刷到的微信好友朋友圈点赞，请带上编号：私聊发「大肥鱼 点赞朋友圈 1」；如果要给大肥鱼的鱼塘动态点赞，请发「大肥鱼 点赞鱼塘」或「大肥鱼 点赞」~",
-            )
-            return True, effective_text
-
-        if has_cmd_wake and cmd_body in ("点赞", "点赞鱼塘", "给鱼塘点赞"):
-            async with self._state_lock:
-                moments_list = self._state.setdefault("moments", [])
-                if is_group:
-                    g = self._get_group_state(launcher_id)
-                    g["mood"] = int(_clamp(int(g.get("mood", 75)) + 3, 25, 100))
-                else:
-                    u = self._get_user_state(sender_id)
-                    u["mood"] = int(_clamp(int(u.get("mood", 70)) + 3, 15, 100))
-                    dims = u.setdefault("dims", {})
-                    dims["happy"] = int(_clamp(int(dims.get("happy", 0)) + 5, 0, 100))
-                    dims["sweet"] = int(_clamp(int(dims.get("sweet", 0)) + 4, 0, 100))
-                    u["lastReason"] = "对方专门给我的鱼塘朋友圈点了赞，心里美滋滋的"
-                    u["updatedAt"] = int(time.time() * 1000)
-                if moments_list:
-                    moments_list[-1]["likes"] = int(moments_list[-1].get("likes", 0)) + 1
-                    likes_cnt = moments_list[-1]["likes"]
-                    m_id = moments_list[-1].get("id", 1)
-                else:
-                    likes_cnt = 1
-                    m_id = 1
-                self._mark_state_dirty(immediate=True)
-            resolved = self._resolve_meme_b64("得意")
-            await self._reply(
-                event_ctx,
-                f"算你有眼光，朋友圈动态 #{m_id} 收到你的赞啦（当前 {likes_cnt} 赞），心情 +3",
-                resolved[1] if resolved else None,
-            )
-            return True, effective_text
-
-        if has_cmd_wake and cmd_body in ("搭话", "找我说话") and is_group:
-            effective_text = "大肥鱼 请结合本群的公开话题和群聊档案，主动跟大家搭句话"
-        elif has_cmd_wake and cmd_body in ("搭话", "找我说话"):
-            target_recv = sender_id
-            reply_su, meme_b64 = await self._trigger_speak_up_for_user(sender_id, manual=True)
-            send_meme = meme_b64 if settings["meme_enabled"] else None
-            if reply_su:
-                bubbles = self._split_reply_bubbles(reply_su)
-                if len(bubbles) > 1:
-                    await self._reply(event_ctx, bubbles[0], None)
-                    self._start_session_task(session_key, self._send_followup_bubbles(target_recv, bubbles[1:], send_meme, bot_uuid=bot_uuid))
-                else:
-                    await self._reply(event_ctx, bubbles[0] if bubbles else reply_su, send_meme)
-            else:
-                await self._reply(event_ctx, "这会儿还没配置好钥匙（DeepSeek API Key），或者正犯困呢，等会儿再找你唠")
-            return True, effective_text
-
-        # 4. Mood panel command (dsh-feiyu-mood) + U-11 Intimacy Stage & Daily Schedule Summary
-        if (has_cmd_wake and cmd_body == "心情") or cmd_norm == "鱼的心情":
-            if is_group:
-                g = self._get_group_state(launcher_id)
-                g_mood = int(g.get("mood", 75))
-                now_dt_mood = datetime.now(TZ)
-                sched_dict = await self._get_or_update_daily_schedule(now_dt_mood)
-                sched_line = df.format_daily_schedule_line(sched_dict, now_dt_mood.hour)
-                msg = (
-                    f"🐟 大肥鱼在本群当前气氛心情：{g_mood}/100（{self._mood_label(g_mood)}）\n"
-                    f"💭 本群状态：{g.get('lastReason', '在群里看大家聊天')}\n"
-                    + (f"📅 {sched_line}\n" if sched_line else "")
-                    + "（私聊发「大肥鱼 心情」可查看你与大肥鱼的个人八维情绪面板）"
+            if raw_after_wake == "重置":
+                await self._reply(event_ctx, self._exec_memory_reset(session_key=session_key, doc_key=doc_key))
+                return True, effective_text
+            if raw_after_wake == "清空":
+                msg = await self._exec_memory_clear(
+                    is_group=is_group,
+                    launcher_id=launcher_id,
+                    sender_id=sender_id,
+                    session_key=session_key,
+                    doc_key=doc_key,
                 )
                 await self._reply(event_ctx, msg)
                 return True, effective_text
-            u = self._get_user_state(sender_id)
-            mood = int(u.get("mood", 70))
-            dims = u.get("dims", {})
-            dim_lines = []
-            for k, label in DIMS:
-                val = int(dims.get(k, 0))
-                bars = "█" * (val // 10) + "░" * (10 - (val // 10))
-                dim_lines.append(f"  {label}：{bars} {val}")
-            raw_arch_mood = u.get("archive")
-            archive = raw_arch_mood if isinstance(raw_arch_mood, dict) else {}
-            facts = u.get("facts") or []
-            stable_prof = u.get("stable_profile") or []
-            events_list = u.get("events") or []
-            total_mem = (
-                len(facts)
-                + len(stable_prof)
-                + len(events_list)
-                + sum(
-                    len(v) if isinstance(v, list) else (1 if v else 0)
-                    for v in archive.values()
+            if raw_after_wake.startswith("记住"):
+                content = raw_after_wake[2:].lstrip("：: ").strip()
+                msg = await self._exec_memory_remember(
+                    is_group=is_group, launcher_id=launcher_id, sender_id=sender_id, raw_content=content
                 )
-            )
-            if mood < 35:
-                intimacy_stage = "冷战防御（说话别太冲哦）"
-            elif total_mem >= 8 or (total_mem >= 4 and mood >= 85):
-                intimacy_stage = "偏爱熟透 / 嘴硬心软"
-            elif total_mem >= 2 or mood >= 75:
-                intimacy_stage = "熟络上心 / 偶尔撒娇"
-            else:
-                intimacy_stage = "慢热试探 / 嘴硬观察"
-            now_dt_mood = datetime.now(TZ)
-            sched_dict = await self._get_or_update_daily_schedule(now_dt_mood)
-            sched_line = df.format_daily_schedule_line(sched_dict, now_dt_mood.hour)
-            tl = u.get("timeline", [])[-3:]
-            tl_lines = [f"  - [{item.get('at')}] {item.get('mood')} ({item.get('delta'):+d})：{item.get('reason')}" for item in reversed(tl)]
-            msg = (
-                f"🐟 大肥鱼当前心情：{mood}/100（{self._mood_label(mood)}）\n"
-                f"💞 亲密阶段：{intimacy_stage}（已攒 {total_mem} 条记忆）\n"
-                + (f"📅 {sched_line}\n" if sched_line else "")
-                + f"💭 心底状态：{u.get('lastReason', '平平常常')}\n\n"
-                f"📊 八维情绪（dsh-feiyu-mood）：\n" + "\n".join(dim_lines)
-            )
-            if tl_lines:
-                msg += "\n\n🕒 最近情绪波动：\n" + "\n".join(tl_lines)
-            await self._reply(event_ctx, msg)
-            return True, effective_text
-
-        # 5. Memory & Archive Consolidation commands (Group Archive in Group Chat vs Personal 8-Chapter Archive in Private Chat)
-        if has_cmd_wake and (cmd_body.startswith("记住 ") or cmd_body.startswith("记住：") or cmd_body.startswith("记住:")):
-            fact_to_add = re.sub(
-                r"^(?:@[^\s\u2005]+[\s\u2005]*)*(?:大肥鱼|鲸鱼娘|小鲸鱼|鲸鱼人设)\s*记住[：:\s]*",
-                "",
-                effective_text.strip(),
-            ).strip()
-            if fact_to_add:
-                async with self._state_lock:
-                    if is_group:
-                        g = self._get_group_state(launcher_id)
-                        _add_dedup_fact(g.setdefault("facts", []), fact_to_add, max_len=25)
-                    else:
-                        u = self._get_user_state(sender_id)
-                        u["hasPrivateChat"] = True
-                        if _add_dedup_fact(u.setdefault("facts", []), fact_to_add, max_len=25):
-                            u["factsSinceArchive"] = int(u.get("factsSinceArchive", 0)) + 1
-                    self._mark_state_dirty(immediate=True)
-                if not is_group:
-                    self._flush_memory_recall_cache(sender_id)
-                if is_group:
-                    await self._reply(event_ctx, f"记进咱们群的群聊档案里啦：「{fact_to_add}」")
-                else:
-                    await self._reply(event_ctx, f"记下了记下了：「{fact_to_add}」，我记性好着呢")
+                await self._reply(event_ctx, msg)
                 return True, effective_text
-
-        m_forget = (
-            re.match(r"^(?:忘掉|忘记|删除记忆|忘掉记忆)[：:\s]*(.+)$", cmd_body)
-            if has_cmd_wake
-            else None
-        )
-        if m_forget:
-            kw = re.sub(
-                r"^(?:@[^\s\u2005]+[\s\u2005]*)*(?:大肥鱼|鲸鱼娘|小鲸鱼|鲸鱼人设)\s*(?:忘掉|忘记|删除记忆|忘掉记忆)[：:\s]*",
-                "",
-                effective_text.strip(),
-            ).strip() or m_forget.group(1).strip()
-            kw_l = kw.lower()
-            removed_cnt = 0
-
-            def _entry_contains_kw(entry: Any) -> bool:
-                if isinstance(entry, dict):
-                    txt = " ".join(
-                        str(entry.get(k) or "")
-                        for k in ("text", "content", "fact", "date", "at", "summary", "old", "replaced_by", "lesson")
-                    )
-                    if not txt.strip():
-                        txt = json.dumps(entry, ensure_ascii=False)
-                    return kw_l in txt.lower()
-                return kw_l in str(entry).lower()
-
-            async with self._state_lock:
-                if is_group:
-                    g = self._get_group_state(launcher_id)
-                    for list_key in ("facts", "events"):
-                        old_items = g.get(list_key)
-                        if isinstance(old_items, list):
-                            kept_items = [x for x in old_items if not _entry_contains_kw(x)]
-                            removed_cnt += len(old_items) - len(kept_items)
-                            g[list_key] = kept_items
-                    imps = g.get("member_impressions")
-                    if isinstance(imps, dict):
-                        sender_imp = imps.get(sender_id)
-                        if isinstance(sender_imp, dict) and isinstance(sender_imp.get("tags"), list):
-                            old_tags = sender_imp["tags"]
-                            kept_tags = [t for t in old_tags if kw_l not in str(t).lower()]
-                            removed_cnt += len(old_tags) - len(kept_tags)
-                            sender_imp["tags"] = kept_tags
-                else:
-                    u = self._get_user_state(sender_id)
-                    for list_key in (
-                        "facts",
-                        "events",
-                        "stable_profile",
-                        "memories",
-                        "superseded_facts",
-                        "interaction_lessons",
-                    ):
-                        old_items = u.get(list_key)
-                        if isinstance(old_items, list):
-                            kept_items = [x for x in old_items if not _entry_contains_kw(x)]
-                            removed_cnt += len(old_items) - len(kept_items)
-                            u[list_key] = kept_items
-                    raw_arch = u.get("archive")
-                    archive = dict(raw_arch) if isinstance(raw_arch, dict) else {}
-                    arch_changed = False
-                    for ak, av in list(archive.items()):
-                        if isinstance(av, list):
-                            kept_arch = [item for item in av if not _entry_contains_kw(item)]
-                            diff_arch = len(av) - len(kept_arch)
-                            if diff_arch > 0:
-                                removed_cnt += diff_arch
-                                archive[ak] = kept_arch
-                                arch_changed = True
-                        elif isinstance(av, str) and kw_l in av.lower():
-                            clauses = [c for c in re.split(r"[；;\n。]+", av) if c.strip() and kw_l not in c.lower()]
-                            archive[ak] = "；".join(clauses)
-                            removed_cnt += 1
-                            arch_changed = True
-                    if arch_changed:
-                        u["archive"] = archive
-                if removed_cnt > 0:
-                    self._mark_state_dirty(immediate=True)
-            if removed_cnt > 0:
-                if not is_group:
-                    self._flush_memory_recall_cache(sender_id)
-                await self._reply(event_ctx, f"好嘞，已经把包含「{kw}」的 {removed_cnt} 条相关记忆划掉啦~")
-            else:
-                await self._reply(event_ctx, f"翻遍记忆本也没找到包含「{kw}」的记录呀（如果想全清空可用「大肥鱼 失忆」）")
-            return True, effective_text
-
-        if has_cmd_wake and cmd_body in ("整理档案", "生成档案", "重整档案"):
-            if is_group:
-                async with self._state_lock:
-                    g = self._get_group_state(launcher_id)
-                    g["facts"] = _dedup_facts_in_place(list(g.get("facts") or []))
-                    self._mark_state_dirty(immediate=True)
-                await self._reply(event_ctx, self._format_group_archive_card(launcher_id, g))
-                return True, effective_text
-            api_key = self._get_config_str("deepseek_api_key", DEFAULT_API_KEY)
-            base_url = self._get_config_str("deepseek_base_url", DEFAULT_BASE_URL).rstrip("/")
-            model = self._get_config_str("deepseek_model", DEFAULT_MODEL)
-            _, card_msg = await self._consolidate_user_archive(
-                api_key=api_key,
-                base_url=base_url,
-                model=model,
-                user_id=sender_id,
-            )
-            await self._reply(event_ctx, card_msg)
-            return True, effective_text
-
-        if (has_cmd_wake and cmd_body in ("记忆", "档案", "群记忆", "群档案")) or cmd_norm == "鱼的记忆":
-            if is_group:
-                g = self._get_group_state(launcher_id)
-                await self._reply(event_ctx, self._format_group_archive_card(launcher_id, g))
-                return True, effective_text
-            u = self._get_user_state(sender_id)
-            await self._reply(event_ctx, self._format_archive_card(u))
-            return True, effective_text
-
-        if has_cmd_wake and cmd_body == "失忆":
-            async with self._state_lock:
-                self._reset_session(session_key, doc_key)
-                if is_group:
-                    self._state.setdefault("groups", {}).pop(launcher_id, None)
-                else:
-                    self._state.get("users", {}).pop(sender_id, None)
-                self._mark_state_dirty(immediate=True)
-            if is_group:
-                await self._reply(event_ctx, "行，本群的群聊档案和刚才聊的话已经清空重置啦（大家的私聊记忆不受影响）")
-            else:
-                await self._reply(event_ctx, "行，关于你的长期档案、八章节记忆和刚才聊的话全都清空重置啦，咱们重新认识")
-            return True, effective_text
-
-        # 5.5 Scoped Lorebook commands (global / group:<id> / person:<id>)
-        if has_cmd_wake and (
-            cmd_body in ("词条", "词条列表", "世界书", "设定卡", "全局词条")
-            or cmd_body.startswith(("词条 ", "世界书 ", "设定卡 ", "全局词条 "))
-        ):
-            raw_lore_cmd = re.sub(
-                r"^(?:@[^\s\u2005]+[\s\u2005]*)*(?:大肥鱼|鲸鱼娘|小鲸鱼|鲸鱼人设)\s*",
-                "",
-                effective_text.strip(),
-            ).strip()
-            is_global_op = raw_lore_cmd.startswith("全局词条")
-            rest_lore = re.sub(r"^(?:全局词条|词条|世界书|设定卡)\s*", "", raw_lore_cmd).strip()
-            if rest_lore.startswith("全局"):
-                is_global_op = True
-                rest_lore = rest_lore[2:].strip()
-
-            local_scope = f"group:{launcher_id}" if is_group else f"person:{sender_id}"
-            target_scope = "global" if is_global_op else local_scope
-
-            if not rest_lore or rest_lore in ("列表", "查看", "清单"):
-                local_items = df.list_lorebook_entries(self._state, local_scope)
-                global_items = df.list_lorebook_entries(self._state, "global")
-                scope_label = "本群专属词条" if is_group else "当前私聊词条"
-                lines = [f"📖 大肥鱼设定卡（轻量世界书）"]
-                if local_items:
-                    lines.append(f"\n🔹 {scope_label}（{len(local_items)}/{df.LOREBOOK_MAX_ENTRIES_PER_SCOPE}）：")
-                    for idx_lb, item in enumerate(local_items[:12], 1):
-                        ks = "/".join(str(k) for k in (item.get("keys") or []))
-                        ex = [str(k) for k in (item.get("exclude_keys") or [])]
-                        ex_s = f"（排除: {'/'.join(ex)}）" if ex else ""
-                        lines.append(f"  {idx_lb}. [{ks}]{ex_s} → {item.get('content', '')}")
-                else:
-                    lines.append(f"\n🔹 {scope_label}：暂无")
-                if global_items:
-                    lines.append(f"\n🌐 全局公开词条（{len(global_items)}/{df.LOREBOOK_MAX_ENTRIES_PER_SCOPE}）：")
-                    for idx_lb, item in enumerate(global_items[:8], 1):
-                        ks = "/".join(str(k) for k in (item.get("keys") or []))
-                        lines.append(f"  {idx_lb}. [{ks}] → {item.get('content', '')}")
-                lines.append(
-                    "\n💡 用法：\n"
-                    "• 添加：「大肥鱼 词条 添加 词1/词2 = 设定内容」（词前加 ! 表示排除词）\n"
-                    "• 删除：「大肥鱼 词条 删除 <关键词>」\n"
-                    "• 主人私聊可用「大肥鱼 全局词条 添加/删除 ...」管理全局公开设定"
+            if raw_after_wake.startswith("忘掉"):
+                kw = raw_after_wake[2:].lstrip("：: ").strip()
+                msg = await self._exec_memory_forget(
+                    is_group=is_group, launcher_id=launcher_id, sender_id=sender_id, raw_kw=kw
                 )
-                await self._reply(event_ctx, "\n".join(lines))
-                return True, effective_text
-
-            m_add = re.match(r"^(?:添加|新增|设置|写入)\s+(.+)$", rest_lore)
-            if m_add:
-                if is_global_op:
-                    if is_group:
-                        await self._reply(event_ctx, "全局公开词条仅限号主在私聊里修改哦~ 群内添加本群专属词条请直接发「大肥鱼 词条 添加 关键词 = 内容」。")
-                        return True, effective_text
-                    if not self._is_configured_owner(sender_id):
-                        id_hint = self._owner_denied_id_hint(sender_id)
-                        msg_deny = (
-                            f"管理全局词条仅限主人私聊可用，目前尚未配置 owner_ids。{id_hint}"
-                            if id_hint
-                            else "哼，全局世界书只有主人私聊能改哦~"
-                        )
-                        await self._reply(event_ctx, msg_deny)
-                        return True, effective_text
-                payload = m_add.group(1).strip()
-                m_sep = re.match(r"^([^=＝:：]+?)\s*[=＝:：]\s*(.+)$", payload)
-                if not m_sep:
-                    await self._reply(event_ctx, "格式差一点点：请发「大肥鱼 词条 添加 关键词1/关键词2 = 设定内容」")
-                    return True, effective_text
-                keys_list, excl_list = df.normalize_lorebook_keys(m_sep.group(1))
-                content_val = m_sep.group(2).strip()
-                async with self._state_lock:
-                    ok_lb, status_lb, entry_lb = df.add_lorebook_entry(
-                        self._state,
-                        target_scope,
-                        keys_list,
-                        content_val,
-                        exclude_keys=excl_list,
-                    )
-                    if ok_lb:
-                        self._mark_state_dirty(immediate=True)
-                if not ok_lb:
-                    await self._reply(event_ctx, f"没存上：{status_lb}")
-                    return True, effective_text
-                scope_cn = "全局公开词条" if is_global_op else ("本群词条" if is_group else "私聊词条")
-                act_cn = "更新" if status_lb == "updated" else "记下"
-                ks_show = "/".join(entry_lb.get("keys", [])) if isinstance(entry_lb, dict) else "/".join(keys_list)
-                await self._reply(
-                    event_ctx,
-                    f"好嘞，已{act_cn}到{scope_cn}：[{ks_show}] → {entry_lb.get('content', content_val) if isinstance(entry_lb, dict) else content_val}",
-                )
-                return True, effective_text
-
-            m_del = re.match(r"^(?:删除|移除|忘掉)\s+(.+)$", rest_lore)
-            if m_del:
-                if is_global_op:
-                    if is_group:
-                        await self._reply(event_ctx, "全局公开词条仅限号主在私聊里删除哦~")
-                        return True, effective_text
-                    if not self._is_configured_owner(sender_id):
-                        id_hint = self._owner_denied_id_hint(sender_id)
-                        msg_deny = (
-                            f"删除全局词条仅限主人私聊可用，目前尚未配置 owner_ids。{id_hint}"
-                            if id_hint
-                            else "哼，全局世界书只有主人私聊能删哦~"
-                        )
-                        await self._reply(event_ctx, msg_deny)
-                        return True, effective_text
-                kw_del = m_del.group(1).strip()
-                async with self._state_lock:
-                    cnt_del = df.remove_lorebook_entry(self._state, target_scope, kw_del)
-                    if cnt_del > 0:
-                        self._mark_state_dirty(immediate=True)
-                if cnt_del > 0:
-                    await self._reply(event_ctx, f"好嘞，已删除包含「{kw_del}」的 {cnt_del} 条设定卡~")
-                else:
-                    await self._reply(event_ctx, f"没找到包含「{kw_del}」的设定卡呀，发「大肥鱼 词条」可以查看全部")
+                await self._reply(event_ctx, msg)
                 return True, effective_text
 
             await self._reply(
                 event_ctx,
-                "设定卡用法：「大肥鱼 词条 列表」|「大肥鱼 词条 添加 词1/词2 = 内容」|「大肥鱼 词条 删除 关键词」",
+                "记忆用法：「大肥鱼 记忆」（引导菜单）|「大肥鱼 记忆 记住 <内容 或 词=内容>」|「大肥鱼 记忆 忘掉 <词>」|「大肥鱼 记忆 整理 / 重置 / 清空」",
             )
             return True, effective_text
 
-        # 6. Token / Balance command (dsh-whale-widget)
-        if has_cmd_wake and cmd_body in ("余额", "粮仓", "饭量"):
-            api_key = self._get_config_str("deepseek_api_key", DEFAULT_API_KEY)
-            base_url = self._get_config_str("deepseek_base_url", DEFAULT_BASE_URL).rstrip("/")
-            bal = await self._get_balance_str(api_key, base_url)
-            stats = await self._record_tokens_safe(0)
-            msg = (
-                f"🍚 大肥鱼粮仓看板（dsh-whale-widget）\n"
-                f"• DeepSeek 实时余额：{bal}\n"
-                f"• 上一口偷吃白饭：{stats.get('last_tokens', 0)} tokens\n"
-                f"• 今日累计干饭：{stats.get('today_tokens', 0)} tokens\n"
-                f"• 历史总计干饭：{stats.get('total_tokens', 0)} tokens"
-            )
-            await self._reply(event_ctx, msg)
-            return True, effective_text
-
-        # 6.5 Diana 扩展：插话记录、表情库、音乐与搜索
-        if has_cmd_wake and cmd_body in ("搭话记录", "插话记录", "决策记录"):
-            if not is_group and not self._is_configured_owner(sender_id):
-                id_hint = self._owner_denied_id_hint(sender_id)
-                extra = f"\n{id_hint}" if id_hint else ""
-                await self._reply(event_ctx, f"请在群内查看本群搭话记录；跨群记录仅主人私聊可查看{extra}")
-            else:
-                await self._reply(event_ctx, df.format_interject_logs(
-                    self._state, bot_uuid=bot_uuid, group_id=launcher_id if is_group else None,
-                ))
-            return True, effective_text
-
-        if has_cmd_wake and cmd_body in ("表情库", "偷图库"):
-            stolen = self._stolen_memes
-            if not stolen:
-                await self._reply(event_ctx, "📦 自带 24 张官方表情包，目前偷图库里还没攒下群友的表情包呢，快发几张表情包喂给我！")
+        # 3. 大肥鱼 朋友圈 [发 / 赞 / 评 / 回]（纯真实微信朋友圈，仅主人私聊）
+        if has_cmd_wake and (cmd_body == "朋友圈" or cmd_body.startswith("朋友圈 ")):
+            raw_arg = re.sub(r"^(?:@[^\s\u2005]+[\s\u2005]*)*大肥鱼\s*朋友圈\s*", "", effective_text.strip()).strip()
+            if not raw_arg:
+                msg_txt, meme_b64 = await self._browse_and_roast_moments(
+                    is_group=is_group, sender_id=sender_id, session_key=session_key
+                )
+                if not is_group and self._is_configured_owner(sender_id):
+                    self._set_pending_menu(session_key, sender_id, "moments")
+                else:
+                    self._clear_pending_menu(session_key, sender_id)
+                await self._reply(event_ctx, msg_txt, meme_b64 if settings["meme_enabled"] else None)
                 return True, effective_text
-            sample = random.choice(stolen)
-            tags_summary = "、".join(
-                f"{m.get('at', '')}[{','.join(m.get('tags') or ['搞笑'])}]" for m in stolen[-6:]
+
+            self._clear_pending_menu(session_key, sender_id)
+            if raw_arg == "发" or raw_arg.startswith("发 "):
+                if is_group or not self._is_configured_owner(sender_id):
+                    await self._reply(
+                        event_ctx,
+                        self._owner_denied_msg(is_group=is_group, sender_id=sender_id, feature_name="发朋友圈"),
+                    )
+                    return True, effective_text
+                topic = raw_arg[1:].strip()
+                card_txt, meme_b64 = await self._generate_and_post_moment(topic)
+                await self._reply(event_ctx, card_txt, meme_b64 if settings["meme_enabled"] else None)
+                return True, effective_text
+
+            m_like = re.match(r"^赞\s+(\d+)$", raw_arg)
+            if m_like:
+                msg_txt, meme_b64 = await self._handle_owner_moment_interaction_cmd(
+                    is_group=is_group,
+                    sender_id=sender_id,
+                    session_key=session_key,
+                    action="like",
+                    index_num=int(m_like.group(1)),
+                )
+                await self._reply(event_ctx, msg_txt, meme_b64 if settings["meme_enabled"] else None)
+                return True, effective_text
+
+            m_reply = re.match(r"^回\s+(\d+)\s+(\d+)(?:\s+(.+))?$", raw_arg)
+            if m_reply:
+                msg_txt, meme_b64 = await self._handle_owner_moment_interaction_cmd(
+                    is_group=is_group,
+                    sender_id=sender_id,
+                    session_key=session_key,
+                    action="comment",
+                    index_num=int(m_reply.group(1)),
+                    comment_index=int(m_reply.group(2)),
+                    custom_comment=(m_reply.group(3) or "").strip(),
+                )
+                await self._reply(event_ctx, msg_txt, meme_b64 if settings["meme_enabled"] else None)
+                return True, effective_text
+
+            m_comment = re.match(r"^评\s+(\d+)(?:\s+(.+))?$", raw_arg)
+            if m_comment:
+                msg_txt, meme_b64 = await self._handle_owner_moment_interaction_cmd(
+                    is_group=is_group,
+                    sender_id=sender_id,
+                    session_key=session_key,
+                    action="comment",
+                    index_num=int(m_comment.group(1)),
+                    custom_comment=(m_comment.group(2) or "").strip(),
+                )
+                await self._reply(event_ctx, msg_txt, meme_b64 if settings["meme_enabled"] else None)
+                return True, effective_text
+
+            await self._reply(
+                event_ctx,
+                "朋友圈用法（主人私聊）：「大肥鱼 朋友圈」（刷圈并引导操作）|「发 [主题]」|「赞 <序号>」|「评 <序号> [内容]」|「回 <序号> <评论号> [内容]」",
             )
-            msg = (
-                f"📦 【大肥鱼表情包收藏库】\n"
-                f"• 官方内置：{len(self._memes_b64)} 张 | 偷图收藏：{len(stolen)}/50 张\n"
-                f"• 最近偷图：{tags_summary}\n"
-                f"（下面随机甩一张从你们这儿偷学来的表情包！）"
-            )
-            await self._reply(event_ctx, msg, sample.get("b64"))
             return True, effective_text
 
-        # Diana Feature 7: Multi-library Music Player (Explicit command + Natural Language song requests + Random song)
-        is_explicit_music = (
-            (has_cmd_wake and (cmd_body.startswith("点歌 ") or cmd_body.startswith("来首歌 ")))
-            or cmd_norm.startswith("点歌 ")
-            or cmd_norm.startswith("来首歌 ")
-        )
+        # 4. 大肥鱼 好友 [同意 / 验证词]（仅主人私聊）
+        if has_cmd_wake and (cmd_body == "好友" or cmd_body.startswith("好友 ")):
+            raw_arg = re.sub(r"^(?:@[^\s\u2005]+[\s\u2005]*)*大肥鱼\s*好友\s*", "", effective_text.strip()).strip()
+            if not raw_arg:
+                msg_txt, meme_b64 = await self._handle_owner_friend_request_cmd(
+                    is_group=is_group, sender_id=sender_id, session_key=session_key, action="list"
+                )
+                if not is_group and self._is_configured_owner(sender_id):
+                    self._set_pending_menu(session_key, sender_id, "friends")
+                else:
+                    self._clear_pending_menu(session_key, sender_id)
+                await self._reply(event_ctx, msg_txt, meme_b64 if settings["meme_enabled"] else None)
+                return True, effective_text
+
+            self._clear_pending_menu(session_key, sender_id)
+            m_acc = re.match(r"^同意\s+(\S+)$", raw_arg)
+            if m_acc:
+                msg_txt, meme_b64 = await self._handle_owner_friend_request_cmd(
+                    is_group=is_group,
+                    sender_id=sender_id,
+                    session_key=session_key,
+                    action="accept",
+                    arg=m_acc.group(1).strip(),
+                )
+                await self._reply(event_ctx, msg_txt, meme_b64 if settings["meme_enabled"] else None)
+                return True, effective_text
+
+            m_kw = re.match(r"^验证词\s+(.+)$", raw_arg)
+            if m_kw:
+                msg_txt, meme_b64 = await self._handle_owner_friend_request_cmd(
+                    is_group=is_group,
+                    sender_id=sender_id,
+                    session_key=session_key,
+                    action="keywords",
+                    arg=m_kw.group(1).strip(),
+                )
+                await self._reply(event_ctx, msg_txt, meme_b64 if settings["meme_enabled"] else None)
+                return True, effective_text
+
+            await self._reply(
+                event_ctx,
+                "好友用法（主人私聊）：「大肥鱼 好友」（查看并引导通过）|「大肥鱼 好友 同意 <序号或ID>」|「大肥鱼 好友 验证词 <关键词|清空>」",
+            )
+            return True, effective_text
+
+        # 5. 免指令自然语言点歌（我想听歌 / 来首歌 晴天 / 给我放一首七里香）
         is_random_music = bool(NATURAL_RANDOM_MUSIC_RE.match(cmd_norm))
-        m_nat_song = None if (is_explicit_music or is_random_music) else NATURAL_SONG_QUERY_RE.match(cmd_norm)
-        nat_song_name = (m_nat_song.group(1).strip() if m_nat_song else "")
+        m_nat_song = None if is_random_music else NATURAL_SONG_QUERY_RE.match(cmd_norm)
+        nat_song_name = m_nat_song.group(1).strip() if m_nat_song else ""
         if nat_song_name and any(w in nat_song_name for w in NON_SONG_WORDS):
             nat_song_name = ""
 
-        if is_explicit_music or is_random_music or nat_song_name:
+        if is_random_music or nat_song_name:
             if is_random_music:
                 song = await df.pick_random_playable_song()
                 song_q = "随机歌曲"
             else:
-                song_q = (
-                    nat_song_name
-                    if nat_song_name
-                    else re.sub(
-                        r"^(?:(?:大肥鱼|鲸鱼娘|小鲸鱼|鲸鱼人设)\s*)?(?:点歌|来首歌)\s*",
-                        "",
-                        cmd_norm,
-                    ).strip()
-                )
-                if not song_q:
-                    song = await df.pick_random_playable_song()
-                else:
-                    song = await df.search_and_fetch_music(song_q)
+                song_q = nat_song_name
+                song = await df.search_and_fetch_music(song_q)
             if not song:
                 await self._reply(event_ctx, f"翻遍了网易云和 QQ 音乐都没搜到「{song_q}」，换个歌名或者加上歌手名再试试？")
                 return True, effective_text
@@ -1521,12 +1912,6 @@ class CommandMixin:
                 + f"{audio_note}"
             )
             await self._reply(event_ctx, msg, None if card_ok else cover_b64)
-            return True, effective_text
-
-        # 7. 当前对话重置
-        if (has_cmd_wake and cmd_body in ("重置", "清除记忆", "重置对话")) or cmd_norm in ("清除记忆", "重置对话"):
-            self._reset_session(session_key, doc_key)
-            await self._reply(event_ctx, "行啦，刚才聊的这几句翻篇了！长期档案还留着呢（要彻底清空请发「大肥鱼 失忆」），想聊啥直说")
             return True, effective_text
 
         return False, effective_text

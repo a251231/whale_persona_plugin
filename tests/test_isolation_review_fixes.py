@@ -39,11 +39,11 @@ class IsolationReviewFixes(harness.ListenerHarness):
         self.assertNotIn("PRIVATE-ARCHIVE-SECRET", self.prompt())
         self.assertNotIn("PRIVATE-MOOD-SECRET", self.prompt())
 
-    async def test_group_speak_up_uses_group_context_and_mode(self):
+    async def test_group_chat_uses_group_context_and_mode(self):
         self.private_secret()
         await self.ask("大肥鱼 设置 模式 甜宠", group=True, room="room-A")
-        await self.ask("大肥鱼 记住 本群爱吃火锅", group=True, room="room-A")
-        await self.ask("大肥鱼 搭话", group=True, room="room-A")
+        await self.ask("大肥鱼 记忆 记住 本群爱吃火锅", group=True, room="room-A")
+        await self.ask("大肥鱼 跟大家打个招呼吧", group=True, room="room-A")
         self.assertNotIn("PRIVATE-FACT-SECRET", self.prompt())
         self.assertNotIn("PRIVATE-ARCHIVE-SECRET", self.prompt())
         self.assertNotIn("PRIVATE-MOOD-SECRET", self.prompt())
@@ -86,17 +86,16 @@ class IsolationReviewFixes(harness.ListenerHarness):
         await self.ask("继续聊", group=True, room="room-A")
         judge.assert_not_awaited()
 
-    async def test_empty_moment_wall_is_read_only(self):
+    async def test_group_moments_command_is_denied_and_never_publishes(self):
         self.listener._state.update(moments=[], auto_moments_enabled=False)
         ctx = await self.ask("大肥鱼 朋友圈", group=True, room="room-A")
         self.publisher.assert_not_awaited()
-        self.assertEqual(self.listener._state["moments"], [])
-        self.assertIn("空", str(ctx.event.reply_message_chain))
+        self.assertIn("私聊", str(ctx.event.reply_message_chain))
 
     async def test_group_reset_clears_buffer_but_keeps_archive(self):
-        await self.ask("大肥鱼 记住 本群长期火锅梗", group=True, room="room-A")
+        await self.ask("大肥鱼 记忆 记住 本群长期火锅梗", group=True, room="room-A")
         await self.ask("大肥鱼 OLD-GROUP-TOPIC", group=True, room="room-A")
-        await self.ask("大肥鱼 重置", group=True, room="room-A")
+        await self.ask("大肥鱼 记忆 重置", group=True, room="room-A")
         await self.ask("大肥鱼 聊新的", group=True, room="room-A")
         self.assertNotIn("OLD-GROUP-TOPIC", self.prompt())
         self.assertIn("本群长期火锅梗", self.prompt())
@@ -113,7 +112,7 @@ class IsolationReviewFixes(harness.ListenerHarness):
         self.listener._get_balance_str = blocked_balance
         pending = asyncio.create_task(self.ask("正在生成"))
         await entered.wait()
-        reset = asyncio.create_task(self.ask("大肥鱼 重置"))
+        reset = asyncio.create_task(self.ask("大肥鱼 记忆 重置"))
         try:
             await asyncio.sleep(0)
             self.assertFalse(reset.done(), "重置应等待同一会话的生成完成")
@@ -160,7 +159,7 @@ class IsolationReviewFixes(harness.ListenerHarness):
                 transport=httpx.MockTransport(respond), **kwargs)):
             await self.ask("忘掉前的对话")
             await asyncio.wait_for(entered.wait(), 2)
-            await self.ask("大肥鱼 失忆")
+            await self.ask("大肥鱼 记忆 清空")
             release.set()
             for _ in range(5):
                 await asyncio.sleep(0)
@@ -192,16 +191,16 @@ class IsolationReviewFixes(harness.ListenerHarness):
                     task = asyncio.create_task(judge(self.listener, **kwargs))
                     await asyncio.wait_for(entered.wait(), 2)
                     # 该任务来自另一个会话，不在当前会话的取消集合中。
-                    await self.ask("大肥鱼 失忆", group=group, room="room-A")
+                    await self.ask("大肥鱼 记忆 清空", group=group, room="room-A")
                     release.set()
                     await task
                 self.assertNotIn(target, self.listener._state[state_key])
 
-    async def test_non_owner_private_interject_logs_are_denied(self):
+    async def test_non_owner_private_status_never_leaks_interject_logs(self):
         self.listener._state["interject_logs"] = [{
             "bot_uuid": "bot-A", "group_id": "room-A", "trigger": "GROUP-SECRET",
         }]
-        ctx = await self.ask("大肥鱼 搭话记录")
+        ctx = await self.ask("大肥鱼 状态")
         self.assertNotIn("GROUP-SECRET", str(ctx.event.reply_message_chain))
 
     async def test_forget_invalidates_judge_that_has_not_started_in_other_bot(self):
@@ -223,7 +222,7 @@ class IsolationReviewFixes(harness.ListenerHarness):
                 await asyncio.wait_for(entered.wait(), 2)
                 old_tasks = set().union(*self.listener._session_tasks.values())
                 self.listener._resolve_bot_uuid.return_value = "bot-B"
-                await self.ask("大肥鱼 失忆", group=group, room="room-A")
+                await self.ask("大肥鱼 记忆 清空", group=group, room="room-A")
                 self.model_reply = json.dumps({"memory_fact": "OLD-SECRET", "group_fact": "OLD-SECRET"})
                 release.set()
                 await asyncio.gather(*old_tasks)
@@ -237,7 +236,7 @@ class IsolationReviewFixes(harness.ListenerHarness):
             {"bot_uuid": "bot-B", "group_id": "room-A", "trigger": "OTHER-BOT-SECRET"},
             {"group": "room-A", "trigger": "LEGACY-SECRET"},
         ]
-        ctx = await self.ask("大肥鱼 搭话记录", group=True, room="room-A")
+        ctx = await self.ask("大肥鱼 状态", group=True, room="room-A")
         reply = str(ctx.event.reply_message_chain)
         self.assertIn("CURRENT-LOG", reply)
         for secret in ("OTHER-GROUP-SECRET", "OTHER-BOT-SECRET", "LEGACY-SECRET"):
@@ -250,7 +249,7 @@ class IsolationReviewFixes(harness.ListenerHarness):
             {"bot_uuid": "bot-A", "group_id": "room-A", "trigger": "OWNER-VISIBLE"},
             {"bot_uuid": "bot-B", "group_id": "room-A", "trigger": "OTHER-BOT-SECRET"},
         ]
-        ctx = await self.ask("大肥鱼 搭话记录")
+        ctx = await self.ask("大肥鱼 状态")
         reply = str(ctx.event.reply_message_chain)
         self.assertIn("OWNER-VISIBLE", reply)
         self.assertNotIn("OTHER-BOT-SECRET", reply)
@@ -289,10 +288,10 @@ class IsolationReviewFixes(harness.ListenerHarness):
         self.assertIn("第二条", str(send.await_args_list[0].kwargs["message_chain"]))
         self.assertIn("Image", str(send.await_args_list[1].kwargs["message_chain"]))
 
-    async def test_group_manual_speak_up_followup_keeps_group_target(self):
+    async def test_group_followup_keeps_group_target(self):
         self.listener._split_reply_bubbles = lambda *args, **kwargs: ["第一条", "第二条"]
         followup = self._patch(self.listener, "_send_followup_bubbles", AsyncMock())
-        await self.ask("大肥鱼 搭话", group=True, room="room-A")
+        await self.ask("大肥鱼 今天聊点什么", group=True, room="room-A")
         self.assertEqual(followup.await_args.kwargs.get("bot_uuid"), "bot-A")
         self.assertTrue(followup.await_args.kwargs.get("is_group"))
 
@@ -312,7 +311,7 @@ class IsolationReviewFixes(harness.ListenerHarness):
         with patch.object(wl.asyncio, "sleep", blocked_delay):
             await self.ask("你好")
             await asyncio.wait_for(entered.wait(), 2)
-            await self.ask("大肥鱼 重置")
+            await self.ask("大肥鱼 记忆 重置")
             release.set()
             for _ in range(3):
                 await real_sleep(0)
