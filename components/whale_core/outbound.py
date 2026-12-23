@@ -13,6 +13,7 @@ import inspect
 import langbot_plugin.api.entities.builtin.platform.message as platform_message
 import logging
 import os
+import random
 import re
 import time
 from collections import deque
@@ -41,6 +42,12 @@ __all__ = [
     "BOT_PREFIX_RE",
     "INLINE_REPLY_ORDINAL_RE",
     "MD_BULLET_LINE_RE",
+    "MEME_COOLDOWN_SEC_GROUP",
+    "MEME_COOLDOWN_SEC_PRIVATE",
+    "MEME_COOLDOWN_TURNS_GROUP",
+    "MEME_COOLDOWN_TURNS_PRIVATE",
+    "MEME_SEND_PROB_GROUP",
+    "MEME_SEND_PROB_PRIVATE",
     "MEME_TAG_RE",
     "OutboundMixin",
     "PAREN_MEME_TAG_RE",
@@ -51,8 +58,86 @@ __all__ = [
     "_find_tone_mark_split",
     "_split_outside_protected_spans",
     "_strip_leaked_tags_and_media_echo",
+    "apply_meme_delivery_gate",
+    "get_meme_gate_policy",
+    "is_meme_cooldown_ready",
     "plain_markdown_bullets",
 ]
+
+
+MEME_COOLDOWN_TURNS_PRIVATE = 5
+MEME_COOLDOWN_SEC_PRIVATE = 180
+MEME_SEND_PROB_PRIVATE = 0.15
+
+MEME_COOLDOWN_TURNS_GROUP = 6
+MEME_COOLDOWN_SEC_GROUP = 300
+MEME_SEND_PROB_GROUP = 0.12
+
+
+def get_meme_gate_policy(is_group: bool) -> tuple[int, int, float]:
+    """Returns `(min_turns, cooldown_sec, send_prob)` for group or private chats."""
+    if is_group:
+        return (
+            MEME_COOLDOWN_TURNS_GROUP,
+            MEME_COOLDOWN_SEC_GROUP,
+            MEME_SEND_PROB_GROUP,
+        )
+    return (
+        MEME_COOLDOWN_TURNS_PRIVATE,
+        MEME_COOLDOWN_SEC_PRIVATE,
+        MEME_SEND_PROB_PRIVATE,
+    )
+
+
+def is_meme_cooldown_ready(
+    cooldown_state: dict[str, Any] | None,
+    *,
+    now_ts: int,
+    is_group: bool,
+) -> bool:
+    """Checks whether the next outgoing reply satisfies turn & time cooldown for sending a meme."""
+    state = cooldown_state if isinstance(cooldown_state, dict) else {}
+    min_turns, cooldown_sec, _ = get_meme_gate_policy(is_group)
+    turns_since_meme = int(state.get("turnsSinceMeme", 99)) + 1
+    last_meme_at = int(state.get("lastMemeAt", 0))
+    return turns_since_meme >= min_turns and (int(now_ts) - last_meme_at) >= cooldown_sec
+
+
+def apply_meme_delivery_gate(
+    cooldown_state: dict[str, Any],
+    meme_b64: str | None,
+    *,
+    now_ts: int,
+    is_group: bool,
+    meme_enabled: bool,
+    force: bool = False,
+    pre_rolled_allowed: bool = False,
+    rng_val: float | None = None,
+) -> str | None:
+    """Unified cooldown + real RNG delivery gate shared by main chat, group continuation and interject.
+
+    Always advances `turnsSinceMeme` (or resets `turnsSinceMeme=0` & `lastMemeAt=now_ts` when a
+    meme is actually approved to send) so all outgoing reply paths share a single cooldown budget.
+    """
+    min_turns, cooldown_sec, send_prob = get_meme_gate_policy(is_group)
+    turns_since_meme = int(cooldown_state.get("turnsSinceMeme", 99)) + 1
+    last_meme_at = int(cooldown_state.get("lastMemeAt", 0))
+
+    effective_b64 = meme_b64 if (meme_b64 and meme_enabled) else None
+    if effective_b64 and not force:
+        if turns_since_meme < min_turns or (int(now_ts) - last_meme_at) < cooldown_sec:
+            effective_b64 = None
+        elif not pre_rolled_allowed:
+            roll = random.random() if rng_val is None else float(rng_val)
+            if roll >= send_prob:
+                effective_b64 = None
+
+    if effective_b64:
+        cooldown_state["turnsSinceMeme"] = 0
+        cooldown_state["lastMemeAt"] = int(now_ts)
+    else:
+        cooldown_state["turnsSinceMeme"] = turns_since_meme
+    return effective_b64
 
 
 # ==============================================================================
@@ -833,6 +918,38 @@ class OutboundMixin:
         )
         self._record_bot_sent(joined_log, session_key)
         return joined_log, now_ts
+
+    async def _apply_meme_delivery_gate(
+        self,
+        cooldown_state: dict[str, Any],
+        meme_b64: str | None,
+        *,
+        meme_tag: str | None,
+        settings: dict[str, Any],
+        now_ts: int,
+        is_group: bool,
+        force: bool = False,
+        pre_rolled_allowed: bool = False,
+        rng_val: float | None = None,
+    ) -> str | None:
+        """Applies the unified cooldown + RNG gate across main chat, group continuation, and interject."""
+        async with self._state_lock:
+            approved_b64 = df.apply_meme_delivery_gate(
+                cooldown_state,
+                meme_b64,
+                now_ts=now_ts,
+                is_group=is_group,
+                meme_enabled=bool(settings.get("meme_enabled", True)),
+                force=force,
+                pre_rolled_allowed=pre_rolled_allowed,
+                rng_val=rng_val,
+            )
+        self._mark_state_dirty()
+        if not approved_b64:
+            return None
+        return df.pick_stolen_or_official_meme(
+            meme_tag or "搞笑", approved_b64, settings, self._stolen_memes
+        )
 
     async def _send_unified_bubbles(
         self,

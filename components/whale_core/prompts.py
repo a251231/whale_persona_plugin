@@ -287,9 +287,9 @@ GROUP_INTERJECT_SYSTEM = """你是微信群里的「大肥鱼」（平时自称�
 3. 活人群友铁律（极重要）：
    - 插话必须像真人群友随手敲出来的一句短评或接梗（6~24字以内，句尾不要打句号，不要端着架子自我介绍，严禁每次都背诵“吃DeepSeek token当大白饭”！）。
    - 称呼铁律：发送群回复时系统会自动在消息最前面加上 `@当前说话人昵称`，因此在你的 reply 正文中【绝对禁止再次写出当前说话人的昵称】（否则昵称会重复出现两次）！只有当你在话里需要提到群内【其他第三方群友】时，才直接写那位群友的真实群昵称/昵称（严禁使用微信号 wxid_xxx 或后四位如 aq22、oh22、nl22）。
-   - 当情绪或梗特别契合时，可在 reply 末尾可选附带最多 1 个表情标签（如 `[表情: 干饭]`、`[表情: 得意]`、`[表情: 偷看]`、`[表情: 生气]`、`[表情: 无语]`、`[表情: 比心]`、`[表情: 害羞]`）。
+   - 默认纯文字短句即可（90% 以上情况不要发表情包），仅在玩梗或情绪极其到位且未在冷却时，才偶尔在末尾附带最多 1 个表情标签（如 `[表情: 干饭]`、`[表情: 得意]`、`[表情: 偷看]`、`[表情: 生气]`、`[表情: 无语]`、`[表情: 比心]`、`[表情: 害羞]`）。
 4. 只输出一个合法 JSON 对象，不要代码块，不要多余解释：
-{"should_reply": false, "reason": "用一句话写明为什么决定插话，或者为什么决定保持安静", "reply": "如果 should_reply 为 true，写出你要在群里随口接的那句短话（6~24字，严禁使用括号动作和句尾句号，严禁重复写当前说话人昵称，末尾可选带 1 个 [表情: 名称]）；如果为 false 则填空字符串"}"""
+{"should_reply": false, "reason": "用一句话写明为什么决定插话，或者为什么决定保持安静", "reply": "如果 should_reply 为 true，写出你要在群里随口接的那句短话（6~24字，纯文字为主，严禁使用括号动作和句尾句号，严禁重复写当前说话人昵称）；如果为 false 则填空字符串"}"""
 GROUP_CONTINUATION_SYSTEM = """你是微信群里的「大肥鱼」（平时自称「我」，傲娇或得意时才偶尔自称「本鱼」，绝对禁止使用任何括号动作或神态描写）。
 刚才在这个微信群里，你正在和群友互动聊天（或者群友刚把你的聊天记录发到群里、正在议论你）。
 现在群里紧接着冒出了最新的一句话（对方没有特意再点 @），请你结合【群聊最近消息】判断：这句话是不是在继续跟你说话、接你的话茬、或者在群里调侃/议论你？
@@ -305,9 +305,9 @@ GROUP_CONTINUATION_SYSTEM = """你是微信群里的「大肥鱼」（平时自�
 3. 活人连续对话铁律（极重要）：
    - 回复必须紧扣对方刚刚说的这句话和上一句的语境自然往下接（比如对方说“你这样说话很难有朋友”，你可以嘴硬回怼；对方发“。。。”，你可以追问“干嘛 一脸无语给谁看呢”；大家调侃“尴尬的时候就和他聊天”，你可以傲娇吐槽自己成缓解尴尬工具鱼了）。
    - 称呼铁律：发送群回复时系统会自动在消息最前面加上 `@当前说话人昵称`，因此在你的 reply 正文中【绝对禁止再次写出当前说话人的昵称】（否则昵称会重复出现两次）！只有当你在话里需要提到群内【其他第三方群友】时，才直接写那位群友的真实群昵称/昵称（严禁使用微信号 wxid_xxx 或后四位如 aq22、oh22、nl22）！
-   - 保持微信活人短句（默认 1 条气泡，6~35字左右，句尾不打句号，绝对禁止使用括号动作描写，严禁背诵吃token设定；当情绪或梗特别契合时，可在 reply 末尾可选附带最多 1 个表情标签，如 `[表情: 干饭]`、`[表情: 得意]`、`[表情: 偷看]`、`[表情: 生气]`、`[表情: 无语]`、`[表情: 比心]`、`[表情: 害羞]`）。
+   - 保持微信活人短句（默认 1 条气泡，6~35字左右，句尾不打句号，绝对禁止使用括号动作描写，严禁背诵吃token设定；90% 以上情况纯文字接话即可，不要动不动发表情包，仅在情绪爆点或斗图且未冷却时才偶尔在末尾附带 1 个表情标签，如 `[表情: 干饭]`、`[表情: 得意]`、`[表情: 偷看]`、`[表情: 生气]`、`[表情: 无语]`、`[表情: 比心]`、`[表情: 害羞]`）。
 4. 只输出一个合法 JSON 对象，不要代码块，不要多余解释：
-{"should_reply": true, "reason": "简述判断原因（如：对方顺着我上一句继续吐槽我 / 群友在调侃拿我缓解尴尬）", "reply": "如果 should_reply 为 true，写出你要回复的话（严禁在正文里重复写当前说话人昵称，末尾可选带 1 个 [表情: 名称]）；如果为 false 则填空字符串"}"""
+{"should_reply": true, "reason": "简述判断原因（如：对方顺着我上一句继续吐槽我 / 群友在调侃拿我缓解尴尬）", "reply": "如果 should_reply 为 true，写出你要回复的话（纯文字为主，严禁在正文里重复写当前说话人昵称）；如果为 false 则填空字符串"}"""
 
 
 class TaggedGroupLine(str):
@@ -549,6 +549,8 @@ async def evaluate_group_interject(
     group_memory_str: str = "",
     mode: str = "live",
     bot_uuid: str = "",
+    anti_rep_str: str = "",
+    meme_allowed: bool = True,
 ) -> tuple[bool, str, str, int]:
     """
     Calls DeepSeek to decide whether to interject in a group chat and logs the decision & reason.
@@ -611,16 +613,22 @@ async def evaluate_group_interject(
     clean_base = (base_url or "").strip().rstrip("/")
     chat_context = format_group_tagged_transcript(fresh_lines[-8:])
     now_str = datetime.now(TZ).strftime("%Y-%m-%d %H:%M")
-    mem_block = f"\n【本群记忆档案】：\n{group_memory_str}\n" if group_memory_str else ""
+    combined_mem = f"{group_memory_str}\n{anti_rep_str}".strip() if anti_rep_str else group_memory_str
+    mem_block = f"\n【本群记忆档案】：\n{combined_mem}\n" if combined_mem else ""
     roster_names = get_cached_group_member_names(group_id)
     roster_block = f"\n【本群成员真实昵称名单】：{'、'.join(roster_names)}\n" if roster_names else ""
     mode_block = (
-        "\n【本群当前人设模式】：陪伴甜宠版（语气比平时更软乎亲近、傲娇黏人，可在回复末尾附带一个 [表情: 比心] 或 [表情: 害羞] 等标签）\n"
+        "\n【本群当前人设模式】：陪伴甜宠版（语气比平时更软乎亲近、傲娇黏人，日常以纯文字软萌接话为主）\n"
         if mode == "sweet"
         else ""
     )
+    meme_block = (
+        "\n【表情包状态】：当前表情包冷却中或已关闭，reply 必须纯文字，严禁附带任何 [表情: ...] 标签！\n"
+        if not meme_allowed
+        else ""
+    )
     user_prompt = (
-        f"当前时间：{now_str}{mem_block}{roster_block}{mode_block}\n"
+        f"当前时间：{now_str}{mem_block}{roster_block}{mode_block}{meme_block}\n"
         f"【群聊最近消息】：\n{chat_context}\n\n"
         "请判断回不回并给出原因（只输出JSON）："
     )
@@ -696,6 +704,7 @@ async def evaluate_group_active_continuation(
     mode: str = "live",
     bot_uuid: str = "",
     sf_api_key: str = "",
+    meme_allowed: bool = True,
 ) -> tuple[bool, str, str, int]:
     """
     Active Conversation Window judge & responder:
@@ -748,13 +757,18 @@ async def evaluate_group_active_continuation(
     roster_names = get_cached_group_member_names(group_id)
     roster_block = f"\n【本群成员真实昵称名单】：{'、'.join(roster_names)}\n" if roster_names else ""
     mode_block = (
-        "\n【本群当前人设模式】：陪伴甜宠版（语气比平时更软乎亲近、傲娇黏人，可在回复末尾附带一个 [表情: 比心] 或 [表情: 害羞] 等标签）\n"
+        "\n【本群当前人设模式】：陪伴甜宠版（语气比平时更软乎亲近、傲娇黏人，日常以纯文字软萌接话为主）\n"
         if mode == "sweet"
+        else ""
+    )
+    meme_block = (
+        "\n【表情包状态】：当前表情包冷却中或已关闭，reply 必须纯文字，严禁附带任何 [表情: ...] 标签！\n"
+        if not meme_allowed
         else ""
     )
     safe_disp = display_name.replace('"', "'")
     user_prompt = (
-        f"当前时间：{now_str}{mem_block}{fam_block}{roster_block}{mode_block}\n"
+        f"当前时间：{now_str}{mem_block}{fam_block}{roster_block}{mode_block}{meme_block}\n"
         f"【你（大肥鱼）上一句在群里的发言】：「{last_bot_reply}」\n"
         f"【当前说话人身份】：{speaker_hint}\n"
         f"【群聊最近上下文】：\n{chat_context}\n\n"
@@ -1571,7 +1585,8 @@ SEND_MEME_TOOL: dict[str, Any] = {
     "function": {
         "name": "send_meme",
         "description": (
-            "当你想发表情包/斗图、或用大肥鱼表情包表达情绪时调用此工具。"
+            "极低频使用的表情包工具：绝大多数日常对话请直接用纯文字回复，不要动不动调用此工具；"
+            "仅当对方主动发来表情包斗图、点名要表情包，或情绪/玩梗达到强烈爆点时才偶尔调用。"
             "调用 send_meme 会直接把原生表情包图片/贴纸发送到聊天窗口；"
             "严禁在回复正文里手写 `[表情: ...]`、`[表情包: ...]` 或 `(表情: ...)`、`（表情：...）` 等任何文字表情标记！"
         ),
@@ -1978,12 +1993,12 @@ class PromptMixin:
             if "[表情:" in line:
                 if "自带 24 张表情包" in line:
                     out_lines.append(
-                        "- 自带 24 张表情包。需要发送表情包时请直接调用 `send_meme` 工具，严禁在回复正文里手写 `[表情: ...]` 等文字标签。"
+                        "- 自带 24 张表情包（极低频使用：日常对话以纯文字为主，仅斗图或情绪强烈时才偶尔调用 `send_meme` 工具，严禁在回复正文里手写 `[表情: ...]` 等文字标签）。"
                     )
                 elif "想发表情包撒娇时" in line:
                     cleaned_ln = re.sub(r"[；;]\s*想发表情包撒娇时.*$", "。", line)
                     out_lines.append(
-                        cleaned_ln + " 需要发表情包撒娇时请调用 `send_meme` 工具，严禁手写 `[表情: ...]`。"
+                        cleaned_ln + " 偶尔情绪特别到位想发表情包撒娇时再调用 `send_meme` 工具，日常以纯文字为主，严禁手写 `[表情: ...]`。"
                     )
                 else:
                     out_lines.append(re.sub(r"\[表情:[^\]]*\]", "", line))

@@ -4,13 +4,13 @@ metadata:
   author: "251231"
   name: whale_persona_plugin
   repository: https://github.com/a251231/whale_persona_plugin
-  version: 0.6.1
+  version: 0.6.2
   description:
-    en_US: DeepSeek Dafeiyu (Whale Girl) v0.6.1 Full Suite — 10-Dim Mood & Per-Dim Decay + Prefix-Cache Stable Tools + Outbound Leak Guards + Speaker Impressions + Time-Windowed Group Interject + Unified 6-Module Guided Menus
-    zh_Hans: DeepSeek 大肥鱼（活人感全家桶 × Diana 全能版 v0.6.1：十维情绪分维半衰与小波动累计/极简6模块统一指令与60秒引导式数字菜单/Z+E轴演进记忆与精准触发记忆/发言者一句话印象与群插话时间窗防翻旧账/出站标签与标注防泄漏/查证防空承诺/24表情包看图+偷图/朋友圈免开窗实时读赞评与原生嵌套回评/好友申请自动通过/双向语音/全平台链接解析/35MB文件+OCR/多曲库点歌）
+    en_US: DeepSeek Dafeiyu (Whale Girl) v0.6.2 Full Suite — Unified 3-Path Meme Frequency Gate + 10-Dim Mood & Per-Dim Decay + Prefix-Cache Stable Tools + Outbound Leak Guards + Speaker Impressions + Time-Windowed Group Interject
+    zh_Hans: DeepSeek 大肥鱼（活人感全家桶 × Diana 全能版 v0.6.2：主回复/群接话/群插话三路统一表情包冷却与真随机频控/十维情绪分维半衰与小波动累计/极简6模块统一指令与60秒引导式数字菜单/Z+E轴演进记忆与精准触发记忆/发言者一句话印象与群插话时间窗防翻旧账/出站标签与标注防泄漏/查证防空承诺/24表情包看图+偷图/朋友圈免开窗实时读赞评与原生嵌套回评/好友申请自动通过/双向语音/全平台链接解析/35MB文件+OCR/多曲库点歌）
   label:
-    en_US: Whale Girl Persona (Dafeiyu Full Suite v0.6.1)
-    zh_Hans: 🐋 大肥鱼（活人感全家桶 × Diana 全能版 v0.6.1）
+    en_US: Whale Girl Persona (Dafeiyu Full Suite v0.6.2)
+    zh_Hans: 🐋 大肥鱼（活人感全家桶 × Diana 全能版 v0.6.2）
   icon: assets/memes/ganfan.jpg
 spec:
   config:
