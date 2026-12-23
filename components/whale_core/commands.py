@@ -670,7 +670,7 @@ class CommandMixin:
         if sched_line:
             parts.append(f"📅 {sched_line}")
         parts.append(f"💭 心底状态：{u.get('lastReason', '平平常常')}")
-        parts.append("\n📊 八维情绪：\n" + "\n".join(dim_lines))
+        parts.append("\n📊 十维情绪：\n" + "\n".join(dim_lines))
         if tl_lines:
             parts.append("\n🕒 最近情绪波动：\n" + "\n".join(tl_lines))
 

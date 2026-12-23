@@ -179,6 +179,7 @@ def _default_user_state() -> dict[str, Any]:
         "lastReason": "刚搬进微信，心情放松踏实",
         "lastConfidence": 85,
         "lastNotedMood": 72,
+        "minorMoodProgress": 0.0,
         "kind": "",
         "updatedAt": now_ms,
         "lastDecayAt": now_ms,
@@ -478,6 +479,7 @@ class StateRepoMixin:
         u.setdefault("archive", {})
         u.setdefault("factsSinceArchive", 0)
         u.setdefault("speakUpCountSinceReply", 0)
+        u.setdefault("minorMoodProgress", 0.0)
         raw_dims = u.get("dims")
         if not isinstance(raw_dims, dict):
             u["dims"] = {k: (15 if k in ("happy", "calm") else 0) for k, _ in DIMS}

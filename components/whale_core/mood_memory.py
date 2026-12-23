@@ -50,6 +50,7 @@ __all__ = [
     "MEMORY_STOP_BIGRAMS",
     "MEMORY_STOP_CHARS",
     "MOOD_DIMS",
+    "MOOD_DIM_HALF_LIFE_MIN",
     "MOOD_DIM_PLAIN",
     "MOOD_DIM_SHORT",
     "MOOD_FAST_DECAY_DIMS",
@@ -79,6 +80,7 @@ __all__ = [
     "record_superseded_fact",
     "remove_lorebook_entry",
     "strip_memory_query_noise",
+    "strip_mood_judge_input_noise",
     "update_private_style_pref",
 ]
 
@@ -716,6 +718,8 @@ DIMS = [
     ("sad", "难过"),
     ("jealous", "吃醋"),
     ("angry", "生气"),
+    ("wronged", "委屈"),
+    ("guilt", "自责"),
 ]
 MOOD_DIMS = DIMS
 DIM_SHORT = {
@@ -727,6 +731,8 @@ DIM_SHORT = {
     "sad": "有点难过",
     "jealous": "有点酸",
     "angry": "有点气",
+    "wronged": "有点委屈",
+    "guilt": "有点自责",
 }
 MOOD_DIM_SHORT = DIM_SHORT
 MOOD_DIM_PLAIN = {
@@ -738,8 +744,53 @@ MOOD_DIM_PLAIN = {
     "sad": "心里难过",
     "jealous": "心里有点酸",
     "angry": "心里有火",
+    "wronged": "心里憋委屈",
+    "guilt": "心里过意不去",
 }
 MOOD_FAST_DECAY_DIMS = frozenset({"angry"})
+MOOD_DIM_HALF_LIFE_MIN: dict[str, float] = {
+    "angry": 45.0,
+    "wronged": 60.0,
+    "guilt": 150.0,
+}
+
+_JUDGE_WRAPPER_BLOCK_RE = re.compile(
+    r"<(?:turn-context|speak-up|system-reminder)\b[^>]*>[\s\S]*?</(?:turn-context|speak-up|system-reminder)>",
+    re.IGNORECASE,
+)
+_JUDGE_SINGLE_TAG_RE = re.compile(r"</?(?:turn-context|speak-up|system-reminder)\b[^>]*>", re.IGNORECASE)
+_JUDGE_SYSTEM_NOTE_LINE_RE = re.compile(
+    r"^\s*(?:（(?:注|提示|系统提示|对方刚刚发了这张图片|结合刚刚发出的这张图片|这个块里的内容是你自己心里冒出来的念头)[^）\n]*）|"
+    r"\((?:注|提示|系统提示)[^)\n]*\)|"
+    r"【(?:附图/表情包视觉内容|图片视觉内容|系统提醒)[^】\n]*】.*)\s*$"
+)
+
+
+def strip_mood_judge_input_noise(user_text: str) -> str:
+    """Strips injected plugin/system wrappers before feeding user text to the mood judge
+    so non-user reminders or protocol wrappers are never mistaken for user criticism (dsh-feiyu-mood v0.9.8).
+    """
+    s = (user_text or "").strip()
+    if not s:
+        return ""
+    s = _JUDGE_WRAPPER_BLOCK_RE.sub(" ", s)
+    s = _JUDGE_SINGLE_TAG_RE.sub(" ", s)
+    # Extract inner user reply if wrapped by image/quote prompts
+    m_img_quote = re.match(
+        r"^（(?:结合刚刚发出的这张图片|注意：这张附图是群友「[^」]*」刚才发的)[^「]*「([\s\S]*?)」。[^）]*）$",
+        s,
+    )
+    if m_img_quote:
+        s = m_img_quote.group(1).strip()
+    s = re.sub(r"【对方引用了消息[\s\S]*?并回复】：\s*", "", s)
+    kept_lines: list[str] = []
+    for ln in s.splitlines():
+        if _JUDGE_SYSTEM_NOTE_LINE_RE.match(ln):
+            continue
+        cleaned_ln = ln.strip()
+        if cleaned_ln:
+            kept_lines.append(cleaned_ln)
+    return "\n".join(kept_lines).strip()
 ARCHIVE_CHAPTERS: dict[str, str] = {
     "一": "一、我是谁（大肥鱼的设定与自称）",
     "二": "二、我是怎么说话的（称呼与语气习惯）",
@@ -750,9 +801,9 @@ ARCHIVE_CHAPTERS: dict[str, str] = {
     "七": "七、怎么跟 TA 相处（雷区、忌讳与哄法）",
     "八": "八、技术与工作事实（长期不变的技术栈与工作环境）",
 }
-MOOD_JUDGE_SYSTEM = """你是「大肥鱼」（用户的赛博伴侣）。下面给你刚刚发生的一轮私聊微信对话（按真实先后顺序：对方先说、你后回），请判断这一轮里你的心情和八维情绪发生了怎样的变化（既包括对方的话怎么影响你，也包括你自己这轮念叨、顶嘴、心疼或得意的情绪），同时判断是否有需要长期记住（一周后依然有用）的关于用户的事实或双方约定。
+MOOD_JUDGE_SYSTEM = """你是「大肥鱼」（用户的赛博伴侣）。下面给你刚刚发生的一轮私聊微信对话（按真实先后顺序：对方先说、你后回），请判断这一轮里你的心情和十维情绪发生了怎样的变化（既包括对方的话怎么影响你，也包括你自己这轮念叨、顶嘴、心疼、委屈、自责或得意的情绪），同时判断是否有需要长期记住（一周后依然有用）的关于用户的事实或双方约定。
 只输出一个合法的 JSON 对象，不要 markdown 代码块，不要任何多余文字：
-{"moodDelta":0,"subject":"owner","dims":{"happy":0,"calm":0,"sweet":0,"heartache":0,"worry":0,"sad":0,"jealous":0,"angry":0},"reason":"","confidence":80,"memory_fact":"","memory_event":"","superseded_old":"","interaction_lesson":""}
+{"moodDelta":0,"subject":"owner","dims":{"happy":0,"calm":0,"sweet":0,"heartache":0,"worry":0,"sad":0,"jealous":0,"angry":0,"wronged":0,"guilt":0},"reason":"","confidence":80,"memory_fact":"","memory_event":"","superseded_old":"","interaction_lesson":""}
 
 规则：
 1. 对方累/困/烦/卡住/加班/没吃好/熬夜/受委屈/不舒服 → heartache(心疼)和worry(担心)增加(+2~+6)，moodDelta为负，按轻重分档：
@@ -763,12 +814,17 @@ MOOD_JUDGE_SYSTEM = """你是「大肥鱼」（用户的赛博伴侣）。下面
 3. 对方提别的AI（如Claude/豆包/Qwen）或夸别人 → jealous(吃醋)增加(+1~+4)，moodDelta基本不动。
 3b. ⭐ 先判断这一轮的情绪主角 `subject`（四选一，全部小写）：
    - `owner`：被夸、被呛、被冷落、累了烦了、受委屈或聊到正主的那个人是对方本人；
-   - `self`：这一轮跟你自己有关（事办成了/没办成、自己被夸或受挫）；
+   - `self`：这一轮跟你自己有关（事办成了/没办成、自己被夸、被误会委屈或没帮上忙自责）；
    - `other`：对方只是在讲第三个人/朋友/同事之间的比较或闹别扭（你和对方都没掺和进去）；
    - `none`：纯闲聊、天气、普通八卦，没有谁被针对。
-   ⛔ 只要 `subject` 是 `other` 或 `none`：`moodDelta` 必须给 `0`，除 `calm`/`happy` 最多 `+1` 外其余情绪维（`sweet`/`heartache`/`worry`/`sad`/`jealous`/`angry`）一律给 `0`（绝不替第三个人心酸、吃醋或难过）。
-4. 心情下降只能因为心疼/担心对方，或者你自己这一轮过得不好（事情没办成、白忙一场、心里委屈），绝不因对方逗你玩（比如叫你胖鱼、互怼打闹）而真降心情（打闹互怼算亲近，happy/sweet可+1~+3，moodDelta可+1~+2）。
+   ⛔ 只要 `subject` 是 `other` 或 `none`：`moodDelta` 必须给 `0`，除 `calm`/`happy` 最多 `+1` 外其余情绪维（`sweet`/`heartache`/`worry`/`sad`/`jealous`/`angry`/`wronged`/`guilt`）一律给 `0`（绝不替第三个人心酸、吃醋、委屈、自责或难过）。
+4. 心情下降只能因为心疼/担心对方，或者你自己这一轮过得不好（事情没办成、白忙一场、心里委屈/自责），绝不因对方逗你玩（比如叫你胖鱼、互怼打闹）而真降心情（打闹互怼算亲近，happy/sweet可+1~+3，moodDelta可+1~+2）。
 5. 生气(angry)只对「事」不对「人」：事情卡住、白忙一场、反复报错、被人无理顶撞（那个人不是对方）、或替对方打抱不平（对方被欺负/受委屈时，heartache和angry可同时涨 +2~+8）时可增加(+2~+10)；绝对禁止因为对方本人（撒娇、闹脾气、说重话、熬夜）判成angry！angry不单独拉低moodDelta。
+5b. ⭐ 四种“难受”分开放，绝不一律糊进 `sad`：
+   - `heartache`（心疼）＝对他（对方累了/疼了/被欺负了）；
+   - `wronged`（委屈）＝自己受了（被误会、明明没做错却被怪、心里憋着难受还得装没事，方向与心疼相反）；
+   - `guilt`（自责）＝自己没做好（说错话、答错、没帮上忙、拖累了对方，带着一股想补救的劲）；
+   - `sad`（难过）＝说不上具体责任归属的低落、失落。
 6. reason 用一句简短过去式中文描述：「对方…，我当时…」（如「对方大半夜还没睡跑来喊我，我当时嘴上嫌烦心里有点挂心」），不要用现在时。
 7. memory_fact：严格按【唯一的尺子：「过了一个星期再看，这条还有用吗？」】判断！只收用户长期稳定的个人事实/性格/喜好/病史/习惯/双方定下的规矩称呼（**必须用第三人称「对方」或「TA」写一句简短事实，严禁把用户写成「你」——注入记忆段里的「你」指代大肥鱼自己，写「你」会导致主语反转**）；**凡是对方主动告诉你的名字、昵称、小名或希望你对TA的称呼，必须优先提取记入 memory_fact**；严禁把大肥鱼自己的设定或口头禅（如爱吃大白饭、偷吃token、流线型身材、怕打雷虫子、讨厌香菜等）写进用户的 memory_fact 里，也不要给用户乱贴负面标签；某天吃了啥、几点睡、助手单方面的猜测劝说一律不收，填 ""。
 8. memory_event：如果这轮发生了今天值得一提的具体事件/转折，用第三人称「对方」/「TA」（严禁用「你」指代用户）写一句简短事件；日常普通闲聊问候一律填 ""。
@@ -833,15 +889,16 @@ def normalize_mood_judge_delta(obj: dict[str, Any] | None) -> dict[str, Any]:
                 dims[k] = 0
 
     return {"subject": subject, "moodDelta": mood_delta, "dims": dims}
-GROUP_MOOD_JUDGE_SYSTEM = """你是微信群里的「大肥鱼」。下面给你这个微信群刚刚发生的一轮群聊互动，请判断你在本群的气氛心情变化，以及是否有值得记入【本群公共群聊档案】（一周后依然有用）的群内共同梗、群氛围特征、群重要事件，或对当前说话群友的性格/互动标签印象。
+GROUP_MOOD_JUDGE_SYSTEM = """你是微信群里的「大肥鱼」。下面给你这个微信群刚刚发生的一轮群聊互动，请判断你在本群的气氛心情变化，以及是否有值得记入【本群公共群聊档案】（一周后依然有用）的群内共同梗、群氛围特征、群重要事件，或对当前说话群友的性格/互动标签与一句话长期印象。
 只输出一个合法的 JSON 对象，不要代码块，不要多余文字：
-{"moodDelta":0,"reason":"","group_fact":"","group_event":"","member_tag":""}
+{"moodDelta":0,"reason":"","group_fact":"","group_event":"","member_tag":"","member_summary":""}
 
 规则：
 1. moodDelta 范围 -4 ~ +5；reason 用一句简短过去式中文描述刚才本群的互动（「群友在聊…，我当时…」）。
-2. group_fact：严格按「过了一个星期再看，这条对这个群还有用吗？」判断！只收关于【本群的整体氛围定位、群内共同造的梗/黑话、群友在群里的公开特征或本群规矩】；严禁把大肥鱼自己的设定词记成群梗或群友的 member_tag，也不要给群友贴攻击性负面标签；严禁记录个人私密隐私，普通闲聊琐事一律填 ""。
+2. group_fact：严格按「过了一个星期再看，这条对这个群还有用吗？」判断！只收关于【本群的整体氛围定位、群内共同造的梗/黑话、群友在群里的公开特征或本群规矩】；严禁把大肥鱼自己的设定词记成群梗或群友的 member_tag/member_summary，也不要给群友贴攻击性负面标签；严禁记录个人私密隐私，普通闲聊琐事一律填 ""。
 3. group_event：如果本群这轮聊了很有趣的热门话题或发生了群内值得一提的事，写一句简短群事件；日常普通问答填 ""。
-4. member_tag：如果这轮互动体现出当前说话群友的鲜明群内特点/人设/常聊爱好（如「爱发搞笑表情包」「常聊游戏」「喜欢跟大肥鱼抬杠互怼」「群里夜猫子」），用一个 4~12 字的简短印象标签概括；严禁把大肥鱼自己的设定词记成群梗或群友的 member_tag，也不要给群友贴攻击性负面标签；如果只是普通一句话看不出特点，填 ""。"""
+4. member_tag：如果这轮互动体现出当前说话群友的鲜明群内特点/人设/常聊爱好（如「爱发搞笑表情包」「常聊游戏」「喜欢跟大肥鱼抬杠互怼」「群里夜猫子」），用一个 4~12 字的简短印象标签概括；如果只是普通一句话看不出特点，填 ""。
+5. member_summary（一句话长期印象，Diana #2160）：仅当这轮互动透露出当前说话群友一周后仍值得记住的稳定画像（如所在城市/时差、职业方向、常玩的游戏/爱好、稳定的说话风格），用一句 ≤35 字的客观自然中文概括（如「在上海做后端开发，爱熬夜聊游戏、常跟本鱼互怼」）；严禁编造、严禁写进大肥鱼自己的设定词或一次性琐事；没有新稳定信息一律填 ""。"""
 
 # Ported 1:1 from Yuuyuko-uu/dsh-fish-memory/lib/生成档案.js
 ARCHIVE_CONSOLIDATE_SYSTEM = """你是长期记忆档案整理员（Yuuyuko-uu/dsh-fish-memory 原版规则）。给你当前积累的关于用户与大肥鱼的记忆条目及近期对话，请将它们去重、合并、重整为结构化的八章节长期档案。
@@ -1469,7 +1526,9 @@ class MoodMemoryMixin:
 
         dims = u.setdefault("dims", {})
         for dim_key, _ in DIMS:
-            dim_half_min = 45.0 if dim_key in MOOD_FAST_DECAY_DIMS else 90.0
+            dim_half_min = MOOD_DIM_HALF_LIFE_MIN.get(
+                dim_key, 45.0 if dim_key in MOOD_FAST_DECAY_DIMS else 90.0
+            )
             ke = 1.0 - math.exp(-(math.log(2.0) * age_min) / dim_half_min)
             dims[dim_key] = max(0, int(round(float(dims.get(dim_key, 0) or 0) * (1.0 - ke))))
         u["lastDecayAt"] = now_ms
@@ -2148,9 +2207,12 @@ class MoodMemoryMixin:
         user_state = expected_state if expected_state is not None else self._get_user_state(user_id)
         if self._state.get("users", {}).get(user_id) is not user_state:
             return
+        judge_user_text = strip_mood_judge_input_noise(user_text)
+        if not judge_user_text:
+            return
         api_model = self._normalize_api_model(model)
         prompt_user = (
-            f"【对方这轮说的话】：\n{user_text[:800]}\n\n"
+            f"【对方这轮说的话】：\n{judge_user_text[:800]}\n\n"
             f"【你（大肥鱼）回的是（判据之一，重点看语气：是念叨、心疼、互怼还是撒娇）】：\n{reply_text[:800]}\n\n"
             "请按这个真实先后顺序，把「对方说了什么」和「你怎么回应的」合起来判断心情变化与是否需要记入长期记忆，只输出 JSON。"
         )
@@ -2205,7 +2267,24 @@ class MoodMemoryMixin:
             reason = str(obj.get("reason") or "").strip()[:120]
             conf = int(_clamp(round(float(obj.get("confidence", 75))), 0, 100))
             now_ms = int(time.time() * 1000)
-            if reason and conf >= 60 and subject not in ("other", "none"):
+
+            # dsh-feiyu-mood v0.9.7: accumulate progress toward threshold for subtle shifts
+            # (never accumulate on other/none chitchat so v0.9.5 protagonist gating stays intact).
+            elevated_minor = False
+            if subject not in ("other", "none"):
+                max_dim_pos = max((max(0, int(norm_dims.get(k, 0))) for k, _ in DIMS), default=0)
+                turn_progress = max(abs(raw_mood_delta) / 3.0, max_dim_pos / 5.0)
+                if turn_progress >= 1.0:
+                    u["minorMoodProgress"] = 0.0
+                elif turn_progress > 0.0:
+                    accum = float(u.get("minorMoodProgress", 0.0) or 0.0) + turn_progress
+                    if accum >= 1.0:
+                        u["minorMoodProgress"] = 0.0
+                        elevated_minor = True
+                    else:
+                        u["minorMoodProgress"] = round(accum, 4)
+
+            if reason and subject not in ("other", "none") and (conf >= 60 or (elevated_minor and conf >= 50)):
                 u["lastReason"] = reason
                 u["lastConfidence"] = conf
                 u["lastNotedMood"] = u["mood"]
@@ -2397,6 +2476,9 @@ class MoodMemoryMixin:
                 if m_tag and m_tag != "无" and 2 <= len(m_tag) <= 18:
                     tags_list = m_entry.setdefault("tags", [])
                     _add_dedup_fact(tags_list, m_tag, max_len=5)
+                m_summary = str(obj.get("member_summary") or "").strip()
+                if m_summary and m_summary != "无" and 4 <= len(m_summary) <= 45:
+                    m_entry["summary"] = m_summary[:40]
                 if len(imps) > 100:
                     victim_keys = sorted(
                         imps.keys(),

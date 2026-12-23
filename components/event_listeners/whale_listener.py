@@ -106,6 +106,8 @@ _EXPORTS: dict[str, tuple[str, ...]] = {
         "MOOD_DIM_SHORT",
         "MOOD_DIM_PLAIN",
         "MOOD_FAST_DECAY_DIMS",
+        "MOOD_DIM_HALF_LIFE_MIN",
+        "strip_mood_judge_input_noise",
         "ARCHIVE_CHAPTERS",
         "MOOD_JUDGE_SYSTEM",
         "MOOD_JUDGE_SYSTEM_PROMPT",
@@ -180,6 +182,7 @@ _EXPORTS: dict[str, tuple[str, ...]] = {
         "PAREN_MEME_TAG_RE",
         "SPEAK_UP_TAG_RE",
         "SPEAK_UP_META_ECHO_RE",
+        "_strip_leaked_tags_and_media_echo",
         "OutboundMixin",
     ),
     "commands": (
@@ -215,6 +218,21 @@ class WhaleListener(
     """Dafeiyu persona listener: event entry, session pipeline and background loops."""
 
     _MAX_RUNTIME_CACHE_ENTRIES = 512
+    _EMPTY_LOOKUP_PROMISE_RE = re.compile(
+        r"(?:我|本鱼|等我|让我|稍等|马上|这就|先去|现在去|去给你|帮你|替你)[^。！？!\n]{0,6}"
+        r"(?:查一下|查一查|查查|搜一下|搜一搜|搜搜|找一下|看一眼|看看最新|查查看|查下|搜下)"
+    )
+
+    @classmethod
+    def _is_empty_lookup_promise(cls, text: str) -> bool:
+        """Returns True when model replies with a short lookup promise without calling tools (Diana v0.9.21)."""
+        raw = (text or "").strip()
+        if not raw or "\n" in raw or "```" in raw or "http://" in raw or "https://" in raw:
+            return False
+        compact = re.sub(r"\s+", "", raw)
+        if not compact or len(compact) > 34:
+            return False
+        return bool(cls._EMPTY_LOOKUP_PROMISE_RE.search(raw))
 
     def __init__(self) -> None:
         super().__init__()
@@ -461,8 +479,15 @@ class WhaleListener(
 
         async with self._state_lock:
             moments_list = self._state.setdefault("moments", [])
+            self_hist = self._state.setdefault("self_moments_history", [])
+            existing_ids = [
+                int(m.get("id", 0) or 0)
+                for m in (list(moments_list) + (list(self_hist) if isinstance(self_hist, list) else []))
+                if isinstance(m, dict)
+            ]
+            next_moment_id = (max(existing_ids) if existing_ids else 0) + 1
             moment_item = {
-                "id": len(moments_list) + 1,
+                "id": next_moment_id,
                 "at": now_str,
                 "text": cleaned,
                 "meme": meme_tag or "得意",
@@ -473,7 +498,6 @@ class WhaleListener(
             moments_list.append(moment_item)
             if len(moments_list) > 30:
                 self._state["moments"] = moments_list[-30:]
-            self_hist = self._state.setdefault("self_moments_history", [])
             if isinstance(self_hist, list):
                 self_hist.append(dict(moment_item))
                 if len(self_hist) > 30:
@@ -1899,18 +1923,22 @@ class WhaleListener(
                         cleaned_rep = self._clean_reply(
                             rep_txt, user_text=effective_text, recent_bot_texts=recent_bot_texts
                         )
-                        final_txt, _, meme_b64_cont = self._extract_text_and_meme(cleaned_rep)
+                        final_txt, cont_meme_tag, meme_b64_cont = self._extract_text_and_meme(cleaned_rep)
                         final_txt = df.strip_redundant_speaker_name(final_txt, sender_name)
                         if temper_meme_tag and not meme_b64_cont:
                             res_tm = self._resolve_meme_b64(temper_meme_tag)
                             if res_tm:
-                                meme_b64_cont = res_tm[1]
+                                cont_meme_tag, meme_b64_cont = res_tm
                         send_cont_meme = meme_b64_cont if settings["meme_enabled"] else None
                         was_multi = self._last_multi_bubble.get(session_key, False)
                         bubbles = self._split_reply_bubbles(final_txt, last_was_multi=was_multi)
                         if bubbles:
                             joined_log, _ = self._record_group_side_reply(
-                                session_key, sender_name, effective_text, bubbles
+                                session_key,
+                                sender_name,
+                                effective_text,
+                                bubbles,
+                                meme_tag=(cont_meme_tag if send_cont_meme else None),
                             )
                             self._record_group_bot_activity(session_key, sender_id, joined_log)
                             self._start_session_task(session_key,
@@ -2074,12 +2102,21 @@ class WhaleListener(
                             bubbles = self._split_reply_bubbles(final_txt, last_was_multi=was_multi)
                             if bubbles:
                                 _, now_ts = self._record_group_side_reply(
-                                    session_key, sender_name, effective_text, bubbles
+                                    session_key,
+                                    sender_name,
+                                    effective_text,
+                                    bubbles,
+                                    meme_tag=(interj_meme_tag if send_interj_meme else None),
                                 )
                                 self._lru_set(
                                     self._group_interject_meta,
                                     session_key,
-                                    {"last_judge_ts": now_ts, "unjudged_count": 0},
+                                    {
+                                        "last_judge_ts": now_ts,
+                                        "unjudged_count": 0,
+                                        "last_interject_ts": now_ts,
+                                        "msgs_since_interject": 0,
+                                    },
                                 )
                                 await self._send_unified_bubbles(
                                     event_ctx,
@@ -2262,6 +2299,7 @@ class WhaleListener(
 
                 if not incoming_img_b64 and self._should_ignore_plugin_command(cleaned_text):
                     return
+                attached_img_owner_name = ""
                 if not vision_b64 and is_group:
                     # Direction 1: Attach cached recent group image if speaker sent one within 90s, mentioned image keywords, or quoted "[图片]"
                     rec_img = self._group_recent_images.get(session_key)
@@ -2273,6 +2311,10 @@ class WhaleListener(
                         ):
                             self._lru_touch(self._group_recent_images, session_key)
                             vision_b64 = str(rec_img.get("b64") or "") or None
+                            if vision_b64 and rec_img.get("sender_id") != sender_id:
+                                attached_img_owner_name = (
+                                    str(rec_img.get("sender_name") or "").strip() or "另一位群友"
+                                )
                 elif not vision_b64 and not is_group:
                     rec_priv_img = self._private_recent_images.get(session_key)
                     if isinstance(rec_priv_img, dict):
@@ -2297,8 +2339,13 @@ class WhaleListener(
                         self._store_user_doc(doc_key, f"长文本消息({len(cleaned_text)}字)", comp_doc)
                         just_cached_doc_this_turn = True
                     hist_user_text = f"[引用「{quote_speaker}: {quote_content[:60]}」] {comp_hist}"
+                    img_attr_note = (
+                        f"（注意：附带的图片是群友「{attached_img_owner_name}」之前发的，并非当前说话人「{sender_name}」本人所发）\n"
+                        if attached_img_owner_name
+                        else ""
+                    )
                     cleaned_text = (
-                        f"【对方引用了消息「{quote_speaker}: {quote_content}」并回复】：\n{comp_prompt}"
+                        f"{img_attr_note}【对方引用了消息「{quote_speaker}: {quote_content}」并回复】：\n{comp_prompt}"
                     )
                 elif vision_b64 and not incoming_img_b64:
                     comp_prompt, comp_hist, comp_doc = df.compact_long_user_text(cleaned_text)
@@ -2306,10 +2353,17 @@ class WhaleListener(
                         self._store_user_doc(doc_key, f"长文本消息({len(cleaned_text)}字)", comp_doc)
                         just_cached_doc_this_turn = True
                     hist_user_text = comp_hist
-                    cleaned_text = (
-                        f"（结合刚刚发出的这张图片，对方对你说：「{comp_prompt}」。"
-                        "请仔细看清图片里的画面、文字和细节，用大肥鱼的微信活人短句直接回应！）"
-                    )
+                    if attached_img_owner_name:
+                        cleaned_text = (
+                            f"（注意：这张附图是群友「{attached_img_owner_name}」刚才发的，并非当前说话人「{sender_name}」本人所发；"
+                            f"结合这张图片，当前说话人对你说：「{comp_prompt}」。"
+                            "请仔细看清图片里的画面、文字和细节，用大肥鱼的微信活人短句直接回应！）"
+                        )
+                    else:
+                        cleaned_text = (
+                            f"（结合刚刚发出的这张图片，对方对你说：「{comp_prompt}」。"
+                            "请仔细看清图片里的画面、文字和细节，用大肥鱼的微信活人短句直接回应！）"
+                        )
                 else:
                     comp_prompt, comp_hist, comp_doc = df.compact_long_user_text(cleaned_text)
                     if comp_doc:
@@ -2510,10 +2564,14 @@ class WhaleListener(
                 turn_ctx_parts.append(grain_line)
             if doc_sec:
                 turn_ctx_parts.append(doc_sec)
+            speaker_imp_line = df.build_group_speaker_impression_line(
+                g_impressions, sender_id, sender_name
+            )
             turn_ctx_parts.extend(
                 [
                     name_rule_line,
                     *( [lookalike_notice] if lookalike_notice else [] ),
+                    *( [speaker_imp_line] if speaker_imp_line else [] ),
                     familiar_sec.strip(),
                     f"- **群里刚刚聊的上下文（帮助你理解大家在讨论什么）**：\n{grp_ctx_block}",
                 ]
@@ -2689,12 +2747,14 @@ class WhaleListener(
                     "temperature": chat_temp,
                     "max_tokens": 800,
                 }
-                # Enable Native Web Search, Webpage Reader & send_meme Tool Calling; keep search active for deepseek-flash even with images (U-09)
+                # Enable Native Web Search, Webpage Reader & send_meme Tool Calling;
+                # keep tools array stable across meme cooldown turns so DeepSeek Prefix Cache is never invalidated (Diana #2180),
+                # while `<turn-context>`, `_exec_one_tool`, and outbound cooldown gates enforce the cooldown.
                 is_deepseek_flash = "deepseek-flash" in model.lower()
                 if not parsed_link_card and not is_file_in:
                     if not vision_b64 or is_deepseek_flash:
                         chat_tools = self._build_chat_tools(
-                            settings, allow_meme=allow_meme, allow_search=True
+                            settings, allow_meme=bool(settings.get("meme_enabled", True)), allow_search=True
                         )
                     else:
                         chat_tools = []
@@ -2935,6 +2995,97 @@ class WhaleListener(
                     final_msg = data.get("choices", [{}])[0].get("message", {}) or {}
                     raw_reply = str(final_msg.get("content") or "").strip()
 
+                # Diana v0.9.21: if model only promised "let me look it up" without actually calling web_search,
+                # nudge once so it either executes the search tool or gives a real answer.
+                has_search_tool = any(
+                    (t.get("function") or {}).get("name") == "web_search" for t in chat_tools
+                )
+                if (
+                    not used_any_tools
+                    and has_search_tool
+                    and self._is_empty_lookup_promise(raw_reply)
+                ):
+                    promise_msg = data.get("choices", [{}])[0].get("message", {}) or {
+                        "role": "assistant",
+                        "content": raw_reply,
+                    }
+                    messages.append(promise_msg)
+                    messages.append(
+                        {
+                            "role": "user",
+                            "content": (
+                                "（系统提醒：你刚才只回复了“我去查一下”这类过渡句，但没有实际调用搜索工具。"
+                                "请立刻调用 web_search 查清再答，如果不需要查就直接给出完整回复，严禁再只说“我去查一下”。）"
+                            ),
+                        }
+                    )
+                    retry_payload: dict[str, Any] = {
+                        "model": model,
+                        "messages": messages,
+                        "temperature": 0.72,
+                        "max_tokens": 800,
+                        "tools": chat_tools,
+                        "tool_choice": "auto",
+                    }
+                    retry_resp = await client.post(
+                        f"{base_url}/chat/completions",
+                        headers={
+                            "Authorization": f"Bearer {api_key}",
+                            "Content-Type": "application/json",
+                        },
+                        json=retry_payload,
+                    )
+                    if retry_resp.status_code == 200:
+                        retry_data = retry_resp.json()
+                        used_r = int((retry_data.get("usage") or {}).get("total_tokens", 0))
+                        await self._record_tokens_safe(used_r)
+                        retry_msg = retry_data.get("choices", [{}])[0].get("message", {}) or {}
+                        retry_tcs = retry_msg.get("tool_calls") or []
+                        if retry_tcs:
+                            used_any_tools = True
+                            tool_calls = retry_tcs
+                            r_results = await asyncio.gather(
+                                *[_exec_one_tool(i, tc) for i, tc in enumerate(retry_tcs)]
+                            )
+                            messages.append(retry_msg)
+                            for tc, (tool_out, meta) in zip(retry_tcs, r_results):
+                                if meta.get("meme_b64") and not tool_meme_b64:
+                                    tool_meme_tag, tool_meme_b64 = meta.get("meme_tag"), meta.get("meme_b64")
+                                if meta.get("voice_sent"):
+                                    voice_sent_in_tool = True
+                                messages.append(
+                                    {
+                                        "role": "tool",
+                                        "tool_call_id": tc.get("id", ""),
+                                        "content": str(tool_out or "")[:3500],
+                                    }
+                                )
+                            final_resp = await client.post(
+                                f"{base_url}/chat/completions",
+                                headers={
+                                    "Authorization": f"Bearer {api_key}",
+                                    "Content-Type": "application/json",
+                                },
+                                json={
+                                    "model": model,
+                                    "messages": messages,
+                                    "temperature": 0.78,
+                                    "max_tokens": 800,
+                                },
+                            )
+                            if final_resp.status_code == 200:
+                                final_data = final_resp.json()
+                                await self._record_tokens_safe(
+                                    int((final_data.get("usage") or {}).get("total_tokens", 0))
+                                )
+                                raw_reply = str(
+                                    (final_data.get("choices", [{}])[0].get("message", {}) or {}).get("content") or ""
+                                ).strip() or raw_reply
+                        else:
+                            retry_text = str(retry_msg.get("content") or "").strip()
+                            if retry_text:
+                                raw_reply = retry_text
+
                 if not raw_reply and not voice_sent_in_tool and not pushed_interim_texts and last_raw_interim:
                     raw_reply = last_raw_interim
 
@@ -3030,6 +3181,8 @@ class WhaleListener(
             if pushed_interim_texts
             else reply_flat
         )
+        if meme_b64 and settings.get("meme_enabled", True) and meme_tag:
+            hist_reply_entry = f'{hist_reply_entry} <sticker name="{meme_tag}"/>'.strip()
 
         if not vision_desc_for_history and vision_b64:
             vision_desc_for_history = self._lookup_cached_vision_desc(vision_b64)

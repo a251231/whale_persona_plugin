@@ -2,10 +2,10 @@
 
 <img src="assets/memes/ganfan.jpg" width="120" style="border-radius: 50%;" alt="大肥鱼 Dafeiyu" />
 
-# 🐋 LangBot 大肥鱼插件 (`whale_persona_plugin` v0.6.0)
+# 🐋 LangBot 大肥鱼插件 (`whale_persona_plugin` v0.6.1)
 **DeepSeek 鲸鱼娘「活人感全家桶」 × Diana 全能扩展 × 微信 4.2 V7 原生增强**
 
-[![Version](https://img.shields.io/badge/version-v0.6.0-blue.svg)](manifest.yaml)
+[![Version](https://img.shields.io/badge/version-v0.6.1-blue.svg)](manifest.yaml)
 [![Release](https://img.shields.io/github/v/release/a251231/whale_persona_plugin?label=release&color=00B4D8)](https://github.com/a251231/whale_persona_plugin/releases)
 [![CI](https://github.com/a251231/whale_persona_plugin/actions/workflows/ci.yml/badge.svg)](https://github.com/a251231/whale_persona_plugin/actions/workflows/ci.yml)
 [![Python](https://img.shields.io/badge/python-3.10%2B-3776AB.svg)](requirements.txt)
@@ -37,7 +37,7 @@
 | 模块 | 来源 / 对应原版 | 功能亮点 |
 | :--- | :--- | :--- |
 | **1. 大肥鱼·微信活人版内核** | [wxzjss/dsh-whale-girl](https://github.com/wxzjss/dsh-whale-girl) + `@dafeifish` | **严禁使用 `（...）` / `*...*` 舞台剧动作旁白**；支持**单气泡为主（75%+）、受保护跨度安全双气泡 (`\|\|`/`（）`/`ww`/`hhh`/`233`) 拟真打字停顿**、**`<turn-context>` 尾段发前自检（含群聊约 20 字闲聊短反应约束）**、**防高频词与句首开头复读**、**炸毛赌气与哄好状态机**；去人设复读机化（日常 85% 自称「我」），粮仓数据按需触发。 |
-| **2. 鱼的心情 (`dsh-feiyu-mood`)** | [Yuuyuko-uu/dsh-feiyu-mood](https://github.com/Yuuyuko-uu/dsh-feiyu-mood) | 维护 `0~100` 心情值 + **八维情绪**（`开心`/`踏实`/`甜蜜`/`心疼`/`担心`/`难过`/`吃醋` 90 分钟半衰 + **只对事不对人的 `生气` 45 分钟快散**）+ **四分类情绪主角 `subject` 门控（聊第三人/闲聊归零不代伤）** + **三阶关系亲密度**，随时间自然平复。 |
+| **2. 鱼的心情 (`dsh-feiyu-mood`)** | [Yuuyuko-uu/dsh-feiyu-mood](https://github.com/Yuuyuko-uu/dsh-feiyu-mood) | 维护 `0~100` 心情值 + **十维情绪与分维独立半衰期**（`生气` 45 分钟 / `委屈` 60 分钟 / `开心`/`踏实`/`甜蜜`/`心疼`/`担心`/`难过`/`吃醋` 90 分钟 / `自责` 150 分钟）+ **四分类情绪主角 `subject` 门控（聊第三人/闲聊归零不代伤）** + **小波动进度累计抬升** + **判官输入去噪（过滤插件注入上下文）** + **三阶关系亲密度**，随时间自然平复。 |
 | **3. 鱼的记忆：私聊八章节档案 + 群聊独立建档 + 精准触发记忆 (`dsh-fish-memory`)** | [Yuuyuko-uu/dsh-fish-memory](https://github.com/Yuuyuko-uu/dsh-fish-memory) (`lib/生成档案.js`) + `WeChat 4.1 V7 Bridge` | **私聊**按用户独立建八章节长期档案，支持极性去重、**Z 轴事实取代留痕（`superseded_facts`：新偏好自动覆盖旧偏好防打架，仅问起“以前/最早”时召回历史演变）+ E 轴第一人称相处经验（`interaction_lessons`）**、中文双字词与 2~4 字专名线索 + 多级排序 + 15 轮防重复注入 + 写库人称防主语反转；内置**三作用域精准触发记忆（统一收口在 `大肥鱼 记忆 记住 关键词=内容`，支持 `!排除词`、1 层递归触发与 Tier-3 按需注入，绝不破坏 Prefix Cache 且严格隔离隐私）**；**开启白名单的群聊**按群独立建「群聊档」（群梗、群事件与 `member_impressions`），接入微信内存 LRU 群成员昵称缓存自动扶正非好友真实昵称，并在群内**只读识别私聊熟人**。 |
 | **4. 实时粮仓 (`dsh-whale-widget`)** | [MeteorNOX/DeepSeek-Balance-Whale-Widget](https://github.com/MeteorNOX/DeepSeek-Balance-Whale-Widget) | 实时调用 `GET /user/balance` 查询 DeepSeek 账户真实余额，统计上一口偷吃与今日累计消耗的 Token 饭量；日常闲聊按需唤醒，不机械背诵数字。 |
 | **5. 24张官方表情包 + 原生识图 + 偷图复用** | [yyh-001/dsh-meme](https://github.com/yyh-001/dsh-meme) + [SuInk/Diana](https://github.com/SuInk/Diana) | 内置 24 张大肥鱼官方表情包（带冷却门控与 15% 真随机门禁，发表情包必回）；基于 `deepseek-flash` 原生多模态看图（支持 GIF 动图三帧拼接看图，非多模态接口自动回退 `Qwen3-VL` 并按 SHA-256 缓存），**自动将见过的有趣表情包偷图入库打标复用**（GIF 原样发送为微信原生动画表情，聊天历史中表情包自动压缩为一句话短标注省 Token）。 |
@@ -82,7 +82,7 @@ whale_persona_plugin/
 │       ├── http_gateway.py                  # 共享 HTTP 连接池、WCF 熔断器、公网 SSRF 校验与网关接口
 │       ├── media_parsers.py                 # ZIP-safe 文档解析/OCR、PIL/GIF、全平台链接、点歌与语音 TTS/ASR
 │       ├── prompts.py                       # 三级 Prefix-Cache 分层 Prompt、动态上下文与反复读构建
-│       ├── mood_memory.py                   # 八维情绪衰减、三阶亲密度、极性去重记忆召回与每日作息
+│       ├── mood_memory.py                   # 十维情绪分维衰减、小波动累计、三阶亲密度、记忆召回与每日作息
 │       ├── commands.py                      # 统一前缀指令分发、严格主人鉴权与记忆/朋友圈/好友命令
 │       └── outbound.py                      # 统一出站气泡调度（拆分、表情包与 WCF/LangBot 投递）
 └── tests/                                   # 标准库 unittest 回归测试套件 (328 项用例)
@@ -108,7 +108,7 @@ whale_persona_plugin/
 | `siliconflow_api_key` | 否 | `""` | 硅基流动 API 密钥（用于免费 `FunAudioLLM/SenseVoiceSmall` 微信语音转写+语气识别、`CosyVoice2` 语音合成及非多模态网关下的 `Qwen3-VL` 视觉兜底） |
 | `search_api_key` | 否 | `""` | 联网搜索 API 密钥（可选 Bocha / Tavily Search API Key；留空亦可免费直连内置搜索） |
 | `deepseek_base_url` | 否 | `https://api.deepseek.com` | DeepSeek 接口地址 |
-| `deepseek_model` | 否 | `deepseek-flash` | 默认主模型（对应 `DeepSeek-V4.1-Flash-1017`，原生支持多模态 `image_url` 识图与 `tools` 调用） |
+| `deepseek_model` | 否 | `deepseek-flash` | 默认主模型（对应 `DeepSeek-V4.1-Flash-1214`，兼容 `1017` 快照，原生支持多模态 `image_url` 识图与 `tools` 调用） |
 | `target_bot_uuid` | 否 | `""` | 绑定生效的机器人 UUID（留空则对所有机器人生效） |
 | `owner_ids` | 否 | `""` | 主人发送者账号 ID（如微信 `wxid_...`，多个用英文逗号分隔；出于安全考虑**留空默认拒绝全部主人权限指令**，未配置时在私聊发送任意主人指令会自动安全回显你当前的 `wxid` 指引填写；仅主人私聊可操作全局开关、真实朋友圈读写赞评及好友管理） |
 | `max_history_turns` | 否 | `12` | 单会话保留的短期对话轮数上限 |
@@ -147,7 +147,7 @@ whale_persona_plugin/
 | 顶层模块 | 不带动作（查看 + 引导菜单） | 一步直达命令 | 权限与边界 |
 | :--- | :--- | :--- | :--- |
 | **`大肥鱼 帮助`** | 顶层数字导航（1状态 / 2设置 / 3记忆 / 4朋友圈 / 5好友） | — | 全会话（未启用群也可进入设置开启） |
-| **`大肥鱼 状态`** | 群内：本群气氛 + 今日作息 + 本群搭话记录<br>私聊：心情 + 八维情绪 + 亲密度 + 今日作息<br>主人私聊：额外显示 DeepSeek 粮仓余额/Token + 跨群搭话记录 | — | 群内不暴露号主 API 余额与跨群日志 |
+| **`大肥鱼 状态`** | 群内：本群气氛 + 今日作息 + 本群搭话记录<br>私聊：心情 + 十维情绪 + 亲密度 + 今日作息<br>主人私聊：额外显示 DeepSeek 粮仓余额/Token + 跨群搭话记录 | — | 群内不暴露号主 API 余额与跨群日志 |
 | **`大肥鱼 记忆`** | 查看当前记忆档案（含相处经验、已变更旧记录、精准触发记忆）并按数字操作 | `大肥鱼 记忆 记住 <事实>`<br>`大肥鱼 记忆 记住 <词1/词2[!排除]> = <内容>`<br>`大肥鱼 记忆 记住 全局 <词1/词2> = <内容>`<br>`大肥鱼 记忆 忘掉 <关键词>`（含 `忘掉 全局 <关键词>`）<br>`大肥鱼 记忆 整理` / `重置` / `清空` | `全局` 仅主人私聊；引导菜单清空前带二次确认 |
 | **`大肥鱼 朋友圈`** | 刷真实微信朋友圈列表并锐评，回复编号选动态点赞/评论/回评，回复「发」发新动态 | `大肥鱼 朋友圈 发 [主题]`<br>`大肥鱼 朋友圈 赞 <序号>`<br>`大肥鱼 朋友圈 评 <序号> [内容]`<br>`大肥鱼 朋友圈 回 <序号> <评论号> [内容]` | 纯真实微信朋友圈；全项仅主人私聊 |
 | **`大肥鱼 好友`** | 查看好友申请列表，回复编号直接通过申请，回复 `9` 设置验证词 | `大肥鱼 好友 同意 <序号或申请ID>`<br>`大肥鱼 好友 验证词 <关键词\|清空>` | 全项仅主人私聊 |
@@ -191,7 +191,7 @@ whale_persona_plugin/
 - **V7 超长文本（`1,500` 字 ~ `256 KB`）防爆 Token 保护**：收到超过 `1,500` 字的超长微信文本消息时，自动归档至会话文档缓存（保留最多 `15,000` 字供 30 分钟内追问），当轮提炼保留前 `1,200` 字 + 后 `600` 字核心内容供大肥鱼阅读点评，写入多轮历史时仅存 `360` 字摘要；群聊长消息（`> 260` 字）同样自动摘要化保留首尾，兼顾群聊上下文连贯性与 Token 预算。
 
 ### 4. 原生多模态看图与双向语音
-- **原生识图优先**：私聊与群聊均支持图片单发、图文同发，或在 **90 秒内**用文字追问上一张图片。当接口为 `https://api.deepseek.com` 时，直接使用 `deepseek-flash`（`DeepSeek-V4.1-Flash-1017`）原生多模态 `image_url` 识图；仅在非多模态接口或异常时回退硅基流动 `Qwen/Qwen3-VL-30B-A3B-Instruct` / `8B` 并按图片 SHA-256 缓存识图结果。
+- **原生识图优先**：私聊与群聊均支持图片单发、图文同发，或在 **90 秒内**用文字追问上一张图片（跨群友引用他人图片时自动标注真实发图人避免错认归属）。当接口为 `https://api.deepseek.com` 时，直接使用 `deepseek-flash`（`DeepSeek-V4.1-Flash-1214`）原生多模态 `image_url` 识图；仅在非多模态接口或异常时回退硅基流动 `Qwen/Qwen3-VL-30B-A3B-Instruct` / `8B` 并按图片 SHA-256 缓存识图结果。
 
 ---
 

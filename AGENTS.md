@@ -13,7 +13,7 @@
   - `http_gateway.py`：共享 `httpx.AsyncClient` 连接池、`WcfCircuitBreaker` 熔断器、公网 SSRF 校验与流式下载及微信网关 REST 封装。
   - `media_parsers.py`：ZIP-safe Office/EPUB/PDF/文本解析与 DeepSeek OCR、异步 PIL/GIF 处理、全平台链接/直播间/合并转发解析、多曲库点歌、TTS/ASR 语音与表情包偷图。
   - `prompts.py`：三级 Prefix-Cache 分层 Prompt 构建、动态 `<turn-context>`、人设/工具提示准备与反复读构建器。
-  - `mood_memory.py`：八维情绪与半衰期衰减、三阶亲密度、Z/E 轴演进记忆（`superseded_facts` / `interaction_lessons`）、三作用域精准触发记忆、有机每日作息（`organic_sparks` / `moment_skip_today`）与私聊风格微调（`style_pref`）。
+  - `mood_memory.py`：十维情绪（含委屈/自责）与分维半衰期衰减、小波动进度累计、三阶亲密度、Z/E 轴演进记忆（`superseded_facts` / `interaction_lessons`）、三作用域精准触发记忆、有机每日作息（`organic_sparks` / `moment_skip_today`）与私聊风格微调（`style_pref`）。
   - `commands.py`：严格 `大肥鱼 <模块>` 六模块命令树（`帮助`/`状态`/`记忆`/`朋友圈`/`好友`/`设置`）、按 `(session_key, sender_id)` 隔离的 60 秒引导式数字菜单状态机、严格主人鉴权以及自然语言点歌与群唤醒/闭嘴检测。
   - `outbound.py`：统一出站气泡调度器，整合主回复、群连续接话与群主动插话的多气泡拆分、表情包发送及 WCF/LangBot 投递路径。
 - `components/event_listeners/interaction_settings.py`：精简 6 开关（`回应`/`语音`/`表情[含偷图]` + 3 全局主人开关）、三档交互档位、人格模式与引导式设置菜单文案；设置解析不调用模型。
@@ -22,8 +22,8 @@
 
 ## 模型与多模态规范
 
-- 默认主模型：使用 `https://api.deepseek.com` 的 `deepseek-flash`（对应 `DeepSeek-V4.1-Flash-1017`），原生支持多模态 `image_url` 识图与 `tools` 调用。
-- 模型名归一化：`_normalize_api_model` 必须保留 `deepseek-flash`（并将 `deepseek-v4.1-flash`、`deepseek-v4.1-flash-1017` 归一化为 `deepseek-flash`），不得将其降级为 `deepseek-chat`。
+- 默认主模型：使用 `https://api.deepseek.com` 的 `deepseek-flash`（对应 `DeepSeek-V4.1-Flash-1214`，兼容 `1017` 快照），原生支持多模态 `image_url` 识图与 `tools` 调用。
+- 模型名归一化：`_normalize_api_model` 必须保留 `deepseek-flash`（并将 `deepseek-v4.1-flash` 及 `deepseek-v4.1-flash-*` 归一化为 `deepseek-flash`），不得将其降级为 `deepseek-chat`。
 - 原生识图优先：当消息包含图片（`vision_b64`）且接口为 `api.deepseek.com` 时，直接以 `[{"type": "text", ...}, {"type": "image_url", ...}]` 请求 `deepseek-flash`（若配置仍为 `deepseek-chat` 则自动升级为 `deepseek-flash`）；硅基流动 VL（`Qwen/Qwen3-VL-30B-A3B-Instruct` / `Qwen/Qwen3-VL-8B-Instruct`）仅作为非多模态接口或异常时的兜底桥接，并按图片 SHA-256 缓存识图结果。
 
 ## 核心业务与安全规范

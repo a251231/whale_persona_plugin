@@ -51,6 +51,8 @@ logger = logging.getLogger(__name__)
 __all__ = [
     "GROUP_CONTINUATION_SYSTEM",
     "GROUP_INTEREST_KEYWORDS",
+    "GROUP_INTERJECT_MAX_AGE_SEC",
+    "GROUP_INTERJECT_MIN_NEW_MSGS_AFTER_SELF",
     "GROUP_INTERJECT_SYSTEM",
     "LIVE_PERSONA_BASE",
     "MEME_ALIASES",
@@ -68,6 +70,7 @@ __all__ = [
     "TaggedGroupLine",
     "append_group_context_line",
     "build_anti_repetition_instruction",
+    "build_group_speaker_impression_line",
     "build_speaker_lookalike_notice",
     "build_tail_precheck_line",
     "build_time_gap_notice",
@@ -452,6 +455,35 @@ def append_group_context_line(
     return line
 
 
+GROUP_INTERJECT_MAX_AGE_SEC: float = 900.0
+GROUP_INTERJECT_MIN_NEW_MSGS_AFTER_SELF: int = 3
+_GROUP_INTERJECT_DIRECT_BOT_KWS: tuple[str, ...] = ("大肥鱼", "肥鱼", "鲸鱼")
+
+
+def build_group_speaker_impression_line(
+    group_impressions: dict[str, Any] | None,
+    sender_id: str,
+    sender_name: str = "",
+) -> str:
+    """Builds a compact single-sentence long-term impression line for the current group speaker
+    only (Diana #2160), injected in Tier-3 `<turn-context>` so Tier-1 prefix cache stays invariant.
+    """
+    if not sender_id or not isinstance(group_impressions, dict):
+        return ""
+    entry = group_impressions.get(sender_id)
+    if not isinstance(entry, dict):
+        return ""
+    name = (sender_name or str(entry.get("name") or "")).strip() or "当前说话人"
+    summary = str(entry.get("summary") or "").strip()
+    tags = [str(t).strip() for t in (entry.get("tags") or []) if str(t).strip()]
+    if summary:
+        tag_suffix = f"（标签：{'、'.join(tags[:3])}）" if tags else ""
+        return f"- **你对当前说话群友「{name}」的一句话印象（仅供拿捏语气，不必主动背出）**：{summary}{tag_suffix}"
+    if tags:
+        return f"- **你对当前说话群友「{name}」的群内印象**：{'、'.join(tags[:4])}"
+    return ""
+
+
 def record_group_message_for_interject(
     group_buffers: dict[str, deque],
     group_meta: dict[str, dict[str, Any]],
@@ -463,19 +495,38 @@ def record_group_message_for_interject(
     cooldown_sec: int = 240,
     min_messages: int = 8,
 ) -> bool:
-    """Records a group message and returns True if the LLM interjection judge should run."""
+    """Records a group message and returns True if the LLM interjection judge should run.
+
+    Enforces per-group cooldown plus anti-spam gating after a recent bot interjection (Diana #2167):
+    until at least ``GROUP_INTERJECT_MIN_NEW_MSGS_AFTER_SELF`` new group messages arrive (or the bot
+    is directly mentioned), skips repeated interjection checks within the post-interject quiet window.
+    """
     s = (raw_text or "").strip()
     if not s or len(s) > 200 or s.startswith(NON_REPEAT_PREFIXES):
         return False
 
     append_group_context_line(group_buffers, group_id, sender_id, s, sender_name=sender_name)
 
-    meta = group_meta.setdefault(group_id, {"last_judge_ts": 0.0, "unjudged_count": 0})
+    meta = group_meta.setdefault(
+        group_id,
+        {"last_judge_ts": 0.0, "unjudged_count": 0, "last_interject_ts": 0.0, "msgs_since_interject": 99},
+    )
     meta["unjudged_count"] = int(meta.get("unjudged_count", 0)) + 1
+    meta["msgs_since_interject"] = int(meta.get("msgs_since_interject", 99)) + 1
 
     now = time.time()
     # 每群独立冷却；关键词也必须遵守当前档位的冷却时间。
     if now - float(meta.get("last_judge_ts", 0.0)) < cooldown_sec:
+        return False
+
+    last_interj_ts = float(meta.get("last_interject_ts", 0.0) or 0.0)
+    direct_bot_mention = any(kw in s for kw in _GROUP_INTERJECT_DIRECT_BOT_KWS)
+    if (
+        last_interj_ts > 0.0
+        and (now - last_interj_ts) < max(float(cooldown_sec), 600.0)
+        and int(meta.get("msgs_since_interject", 0)) < GROUP_INTERJECT_MIN_NEW_MSGS_AFTER_SELF
+        and not direct_bot_mention
+    ):
         return False
 
     has_kw = any(kw in s for kw in GROUP_INTEREST_KEYWORDS)
@@ -527,8 +578,38 @@ async def evaluate_group_interject(
                 state["interject_logs"] = logs[-30:]
         return False, "", reason, 0
 
+    # Diana #2167: filter out stale TaggedGroupLine entries older than GROUP_INTERJECT_MAX_AGE_SEC
+    # so proactive interjections never dredge up old topics from quiet rooms.
+    now_ts = time.time()
+    fresh_lines: list[Any] = []
+    for ln in recent_lines:
+        ln_ts = float(getattr(ln, "ts", 0.0) or 0.0)
+        if ln_ts > 0.0 and (now_ts - ln_ts) > GROUP_INTERJECT_MAX_AGE_SEC:
+            continue
+        fresh_lines.append(ln)
+    has_fresh_non_self = any(not bool(getattr(ln, "is_self", False)) for ln in fresh_lines)
+    if not fresh_lines or not has_fresh_non_self:
+        reason = "近期时间窗内无新群聊话题，避免翻旧账"
+        if isinstance(state, dict):
+            logs = state.setdefault("interject_logs", [])
+            logs.append(
+                {
+                    "at": datetime.now(TZ).strftime("%m-%d %H:%M:%S"),
+                    "group": group_id[:10],
+                    "group_id": group_id,
+                    "bot_uuid": bot_uuid,
+                    "decision": "🤫 安静",
+                    "trigger": latest_line[:36],
+                    "reason": reason,
+                    "reply": "",
+                }
+            )
+            if len(logs) > 30:
+                state["interject_logs"] = logs[-30:]
+        return False, "", reason, 0
+
     clean_base = (base_url or "").strip().rstrip("/")
-    chat_context = format_group_tagged_transcript(recent_lines[-8:])
+    chat_context = format_group_tagged_transcript(fresh_lines[-8:])
     now_str = datetime.now(TZ).strftime("%Y-%m-%d %H:%M")
     mem_block = f"\n【本群记忆档案】：\n{group_memory_str}\n" if group_memory_str else ""
     roster_names = get_cached_group_member_names(group_id)
@@ -1745,9 +1826,13 @@ class PromptMixin:
             else:
                 m_name = stored_name
             m_tags = [str(t) for t in (obj.get("tags") or []) if t]
+            m_summary = str(obj.get("summary") or "").strip()
             m_cnt = int(obj.get("chat_count", 1))
             tag_txt = "、".join(m_tags) if m_tags else "群内活跃水友"
-            imp_lines.append(f"  • {m_name}（互动 {m_cnt} 次）：{tag_txt}")
+            if m_summary:
+                imp_lines.append(f"  • {m_name}（互动 {m_cnt} 次）：{m_summary} [{tag_txt}]")
+            else:
+                imp_lines.append(f"  • {m_name}（互动 {m_cnt} 次）：{tag_txt}")
         imp_str = "\n".join(imp_lines) if imp_lines else "  （大家多跟本鱼聊几句，就会自动生成群友专属印象标签啦）"
         return (
             f"🐋 【本群专属群聊档案】（群ID: {group_id[:12]}）\n"
@@ -1865,7 +1950,8 @@ class PromptMixin:
     @staticmethod
     def _normalize_api_model(model: str) -> str:
         m = (model or DEFAULT_MODEL).strip()
-        if m.lower() in ("deepseek-flash", "deepseek-v4.1-flash", "deepseek-v4.1-flash-1017"):
+        m_low = m.lower()
+        if m_low in ("deepseek-flash", "deepseek-v4.1-flash") or m_low.startswith("deepseek-v4.1-flash-"):
             return "deepseek-flash"
         return m
 

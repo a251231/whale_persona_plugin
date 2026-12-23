@@ -326,15 +326,19 @@ class ReplyGuardTests(SwarmBase):
         second_req = [i for i, k in enumerate(kinds) if k == "req"][1]
         self.assertLess(kinds.index("push"), second_req)
 
-    async def test_meme_tool_is_omitted_during_cooldown(self):
+    async def test_meme_tool_stays_stable_for_prefix_cache_during_cooldown(self):
         u = self.listener._get_user_state("wxid_test")
         u["turnsSinceMeme"] = 0
         u["lastMemeAt"] = int(time.time())
         await self.ask("今天天气不错")
         tools = self.payload().get("tools") or []
         names = [t["function"]["name"] for t in tools]
-        self.assertNotIn("send_meme", names)
+        # Diana #2180: tools array stays stable during cooldown to preserve DeepSeek Prefix Cache,
+        # while <turn-context> and runtime gates enforce the cooldown.
+        self.assertIn("send_meme", names)
         self.assertIn("web_search", names)
+        last_user = self.payload()["messages"][-1]["content"]
+        self.assertIn("表情冷却中", last_user)
         settings = self.listener._settings_for("wxid_test")
         self.assertNotIn(wl.SEND_MEME_TOOL, self.listener._build_chat_tools(settings, allow_meme=False))
 
