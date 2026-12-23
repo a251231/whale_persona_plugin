@@ -1893,24 +1893,54 @@ class WhaleListener(
                     pre_cont_hist_len = len(self._histories.get(session_key, []))
                     pre_cont_bot_ts = float((self._group_active_conv.get(session_key) or {}).get("last_bot_ts", 0.0))
                     cont_user_text = "[图片] 看看这张图" if (is_recent_same_speaker_img and effective_text == "[图片]") else effective_text
-                    should_rep, rep_txt, _, used_tok = await df.evaluate_group_active_continuation(
-                        bot_uuid=bot_uuid,
-                        api_key=api_key,
-                        base_url=base_url,
-                        model=model,
-                        group_id=launcher_id,
-                        sender_id=sender_id,
-                        current_text=cont_user_text,
-                        recent_lines=recent_lines,
-                        last_bot_reply=str(conv.get("last_bot_reply", "")),
-                        is_same_speaker=is_same_sp,
-                        state=self._state,
-                        group_memory_str=g_mem_str,
-                        familiarity_str=fam_str + anti_rep_str + temper_str,
-                        sender_name=sender_name,
-                        vision_b64=ctx_vision_b64,
-                        mode=settings["mode"],
+                    cont_meme_allowed = bool(
+                        settings["meme_enabled"]
+                        and (
+                            bool(temper_meme_tag)
+                            or df.is_meme_cooldown_ready(g_state, now_ts=int(time.time()), is_group=True)
+                        )
                     )
+                    try:
+                        should_rep, rep_txt, _, used_tok = await df.evaluate_group_active_continuation(
+                            bot_uuid=bot_uuid,
+                            api_key=api_key,
+                            base_url=base_url,
+                            model=model,
+                            group_id=launcher_id,
+                            sender_id=sender_id,
+                            current_text=cont_user_text,
+                            recent_lines=recent_lines,
+                            last_bot_reply=str(conv.get("last_bot_reply", "")),
+                            is_same_speaker=is_same_sp,
+                            state=self._state,
+                            group_memory_str=g_mem_str,
+                            familiarity_str=fam_str + anti_rep_str + temper_str,
+                            sender_name=sender_name,
+                            vision_b64=ctx_vision_b64,
+                            mode=settings["mode"],
+                            meme_allowed=cont_meme_allowed,
+                        )
+                    except TypeError as te:
+                        if "unexpected keyword argument" not in str(te):
+                            raise
+                        should_rep, rep_txt, _, used_tok = await df.evaluate_group_active_continuation(
+                            bot_uuid=bot_uuid,
+                            api_key=api_key,
+                            base_url=base_url,
+                            model=model,
+                            group_id=launcher_id,
+                            sender_id=sender_id,
+                            current_text=cont_user_text,
+                            recent_lines=recent_lines,
+                            last_bot_reply=str(conv.get("last_bot_reply", "")),
+                            is_same_speaker=is_same_sp,
+                            state=self._state,
+                            group_memory_str=g_mem_str,
+                            familiarity_str=fam_str + anti_rep_str + temper_str,
+                            sender_name=sender_name,
+                            vision_b64=ctx_vision_b64,
+                            mode=settings["mode"],
+                        )
                     await self._record_tokens_safe(used_tok)
                     self._mark_state_dirty()
                     if (
@@ -1929,7 +1959,15 @@ class WhaleListener(
                             res_tm = self._resolve_meme_b64(temper_meme_tag)
                             if res_tm:
                                 cont_meme_tag, meme_b64_cont = res_tm
-                        send_cont_meme = meme_b64_cont if settings["meme_enabled"] else None
+                        send_cont_meme = await self._apply_meme_delivery_gate(
+                            g_state,
+                            meme_b64_cont,
+                            meme_tag=cont_meme_tag,
+                            settings=settings,
+                            now_ts=int(time.time()),
+                            is_group=True,
+                            force=bool(temper_meme_tag),
+                        )
                         was_multi = self._last_multi_bubble.get(session_key, False)
                         bubbles = self._split_reply_bubbles(final_txt, last_was_multi=was_multi)
                         if bubbles:
@@ -2026,6 +2064,10 @@ class WhaleListener(
                         pre_interj_bot_ts = float(
                             (self._group_active_conv.get(session_key) or {}).get("last_bot_ts", 0.0)
                         )
+                        interj_meme_allowed = bool(
+                            settings["meme_enabled"]
+                            and df.is_meme_cooldown_ready(g_state, now_ts=int(time.time()), is_group=True)
+                        )
                         try:
                             should_rep, rep_txt, _, used_tok = await df.evaluate_group_interject(
                                 bot_uuid=bot_uuid,
@@ -2038,6 +2080,7 @@ class WhaleListener(
                                 group_memory_str=g_mem_str,
                                 mode=settings["mode"],
                                 anti_rep_str=anti_rep_interj,
+                                meme_allowed=interj_meme_allowed,
                             )
                         except TypeError as te:
                             if "unexpected keyword argument" not in str(te):
@@ -2080,24 +2123,15 @@ class WhaleListener(
                             )
                             final_txt, interj_meme_tag, interj_meme_b64 = self._extract_text_and_meme(cleaned_rep)
                             final_txt = df.strip_redundant_speaker_name(final_txt, sender_name)
-                            now_ts_int = int(time.time())
-                            async with self._state_lock:
-                                turns_since_meme = int(g_state.get("turnsSinceMeme", 99)) + 1
-                                last_meme_at = int(g_state.get("lastMemeAt", 0))
-                                if interj_meme_b64:
-                                    if turns_since_meme < 5 or (now_ts_int - last_meme_at) < 180 or random.random() >= 0.15:
-                                        interj_meme_b64 = None
-                                    else:
-                                        interj_meme_b64 = df.pick_stolen_or_official_meme(
-                                            interj_meme_tag or "搞笑", interj_meme_b64, settings, self._stolen_memes
-                                        )
-                                send_interj_meme = interj_meme_b64 if settings["meme_enabled"] else None
-                                if send_interj_meme:
-                                    g_state["turnsSinceMeme"] = 0
-                                    g_state["lastMemeAt"] = now_ts_int
-                                else:
-                                    g_state["turnsSinceMeme"] = turns_since_meme
-                            self._mark_state_dirty()
+                            send_interj_meme = await self._apply_meme_delivery_gate(
+                                g_state,
+                                interj_meme_b64,
+                                meme_tag=interj_meme_tag,
+                                settings=settings,
+                                now_ts=int(time.time()),
+                                is_group=True,
+                                force=False,
+                            )
                             was_multi = self._last_multi_bubble.get(session_key, False)
                             bubbles = self._split_reply_bubbles(final_txt, last_was_multi=was_multi)
                             if bubbles:
@@ -2655,15 +2689,12 @@ class WhaleListener(
         user_asked_meme = any(
             kw in effective_text for kw in ("表情包", "发个表情", "发张表情", "斗图", "来张图", "发个图")
         )
-        turns_since_meme_peek = int(meme_cooldown_state.get("turnsSinceMeme", 99)) + 1
-        last_meme_at_peek = int(meme_cooldown_state.get("lastMemeAt", 0))
+        force_meme_trigger = bool(is_sticker_in or user_asked_meme or temper_meme_tag)
         allow_meme = bool(
             settings.get("meme_enabled", True)
             and (
-                is_sticker_in
-                or user_asked_meme
-                or bool(temper_meme_tag)
-                or (turns_since_meme_peek >= 5 and (int(now) - last_meme_at_peek) >= 180)
+                force_meme_trigger
+                or df.is_meme_cooldown_ready(meme_cooldown_state, now_ts=int(now), is_group=is_group)
             )
         )
 
@@ -2810,6 +2841,8 @@ class WhaleListener(
 
                 tool_meme_tag: str | None = None
                 tool_meme_b64: str | None = None
+                tool_meme_rng_passed: bool | None = None
+                tool_meme_pre_approved = False
                 last_raw_interim = ""
                 raw_reply = ""
 
@@ -2839,6 +2872,7 @@ class WhaleListener(
                             base_url=base_url,
                         )
                     elif fn == "send_meme":
+                        nonlocal tool_meme_rng_passed
                         m_name = str(
                             args_obj.get("name") or args_obj.get("meme") or args_obj.get("tag") or ""
                         ).strip()
@@ -2847,9 +2881,20 @@ class WhaleListener(
                         elif not allow_meme:
                             out = "当前表情包正在冷却中，请直接用纯文字回复，严禁写 [表情: ...] 或 (表情: ...) 标记。"
                         else:
+                            if not force_meme_trigger:
+                                if tool_meme_rng_passed is None:
+                                    _, _, send_prob = df.get_meme_gate_policy(is_group)
+                                    tool_meme_rng_passed = random.random() < send_prob
+                                if not tool_meme_rng_passed:
+                                    out = (
+                                        "本轮保持克制不发图，请直接用纯文字自然回复即可，"
+                                        "严禁在回复正文里写 `[表情: ...]` 或 `(表情: ...)` 等任何文字表情标记！"
+                                    )
+                                    return out, meta
                             resolved_m = self._resolve_meme_b64(m_name) if m_name else None
                             if resolved_m:
                                 meta["meme_tag"], meta["meme_b64"] = resolved_m
+                                meta["meme_pre_approved"] = True
                                 out = (
                                     f"已调用原生表情包「{resolved_m[0]}」并直接以图片形式发送。"
                                     "回复正文中严禁再写 `[表情: ...]` 或 `(表情: ...)` 等任何文字表情标记！"
@@ -2942,6 +2987,8 @@ class WhaleListener(
                     for tc, (tool_out, meta) in zip(hop_tool_calls, tool_results):
                         if meta.get("meme_b64") and not tool_meme_b64:
                             tool_meme_tag, tool_meme_b64 = meta.get("meme_tag"), meta.get("meme_b64")
+                            if meta.get("meme_pre_approved"):
+                                tool_meme_pre_approved = True
                         if meta.get("voice_sent"):
                             voice_sent_in_tool = True
                         v_flat = str(meta.get("voice_flat") or "").strip()
@@ -3051,6 +3098,8 @@ class WhaleListener(
                             for tc, (tool_out, meta) in zip(retry_tcs, r_results):
                                 if meta.get("meme_b64") and not tool_meme_b64:
                                     tool_meme_tag, tool_meme_b64 = meta.get("meme_tag"), meta.get("meme_b64")
+                                    if meta.get("meme_pre_approved"):
+                                        tool_meme_pre_approved = True
                                 if meta.get("voice_sent"):
                                     voice_sent_in_tool = True
                                 messages.append(
@@ -3093,7 +3142,6 @@ class WhaleListener(
                     raw_reply, user_text=effective_text, recent_bot_texts=recent_bot_texts
                 )
                 reply_text, meme_tag, meme_b64 = self._extract_text_and_meme(cleaned_reply)
-                used_send_meme_tool = bool(tool_meme_b64)
                 if tool_meme_b64 and not meme_b64:
                     meme_tag, meme_b64 = tool_meme_tag, tool_meme_b64
                 if is_group and not parsed_link_card:
@@ -3107,33 +3155,23 @@ class WhaleListener(
                     res_tm = self._resolve_meme_b64(temper_meme_tag)
                     if res_tm:
                         meme_tag, meme_b64 = res_tm
-                force_meme = bool(
-                    is_sticker_in
-                    or user_asked_meme
-                    or temper_meme_tag
-                    or (used_send_meme_tool and allow_meme)
-                )
+                force_meme = force_meme_trigger
                 if force_meme and not meme_b64 and self._memes_b64:
                     meme_tag = random.choice(["得意", "干饭", "猫爪", "偷看", "飘了"])
                     meme_b64 = self._memes_b64.get(meme_tag)
 
-                if meme_b64:
-                    meme_b64 = df.pick_stolen_or_official_meme(meme_tag or "搞笑", meme_b64, settings, self._stolen_memes)
-
-                # Scheme 1: Code-level cooldown (min 4 text turns & 180s interval) + 15% real RNG gate for normal chats
-                async with self._state_lock:
-                    turns_since_meme = int(meme_cooldown_state.get("turnsSinceMeme", 99)) + 1
-                    last_meme_at = int(meme_cooldown_state.get("lastMemeAt", 0))
-                    if not force_meme and meme_b64:
-                        if turns_since_meme < 5 or (int(now) - last_meme_at) < 180 or random.random() >= 0.15:
-                            meme_b64 = None
-
-                    if meme_b64 and settings["meme_enabled"]:
-                        meme_cooldown_state["turnsSinceMeme"] = 0
-                        meme_cooldown_state["lastMemeAt"] = int(now)
-                    else:
-                        meme_cooldown_state["turnsSinceMeme"] = turns_since_meme
-                self._mark_state_dirty()
+                # Unified cooldown + real RNG gate across main chat, group continuation and interject
+                meme_b64 = await self._apply_meme_delivery_gate(
+                    meme_cooldown_state,
+                    meme_b64,
+                    meme_tag=meme_tag,
+                    settings=settings,
+                    now_ts=int(now),
+                    is_group=is_group,
+                    force=force_meme,
+                    pre_rolled_allowed=tool_meme_pre_approved,
+                    rng_val=(1.0 if tool_meme_rng_passed is False else None),
+                )
         except Exception as exc:
             logger.warning("Whale persona DeepSeek API call failed: %s", exc)
             if parsed_link_card:

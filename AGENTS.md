@@ -15,7 +15,7 @@
   - `prompts.py`：三级 Prefix-Cache 分层 Prompt 构建、动态 `<turn-context>`、人设/工具提示准备与反复读构建器。
   - `mood_memory.py`：十维情绪（含委屈/自责）与分维半衰期衰减、小波动进度累计、三阶亲密度、Z/E 轴演进记忆（`superseded_facts` / `interaction_lessons`）、三作用域精准触发记忆、有机每日作息（`organic_sparks` / `moment_skip_today`）与私聊风格微调（`style_pref`）。
   - `commands.py`：严格 `大肥鱼 <模块>` 六模块命令树（`帮助`/`状态`/`记忆`/`朋友圈`/`好友`/`设置`）、按 `(session_key, sender_id)` 隔离的 60 秒引导式数字菜单状态机、严格主人鉴权以及自然语言点歌与群唤醒/闭嘴检测。
-  - `outbound.py`：统一出站气泡调度器，整合主回复、群连续接话与群主动插话的多气泡拆分、表情包发送及 WCF/LangBot 投递路径。
+  - `outbound.py`：统一出站气泡调度器与三路表情包频控门禁（`apply_meme_delivery_gate` / `_apply_meme_delivery_gate`），整合主回复、群连续接话与群主动插话的多气泡拆分、表情包冷却/真随机门控及 WCF/LangBot 投递路径。
 - `components/event_listeners/interaction_settings.py`：精简 6 开关（`回应`/`语音`/`表情[含偷图]` + 3 全局主人开关）、三档交互档位、人格模式与引导式设置菜单文案；设置解析不调用模型。
 - `README.md` 与 `readme/README_zh_Hans.md`：用户可见规则；行为变化时同步更新。
 - `tests/`：标准库 `unittest` 测试套件（设置解析、会话隔离、Diana 扩展、回复优化与防复读、朋友圈与好友申请、I/O 安全与架构优化等回归测试）。
@@ -37,6 +37,7 @@
   - 严禁原样复读用户的口头禅或消息首句，出站前通过 `_sanitize_reply_echo_and_catchphrases` 清洗复读前缀与高频词堆积。
   - 群聊回复不得由代码硬编码拼接 `@昵称` 前缀；支持口令触发群聊临时闭嘴冷却，被直接 `@` 或点名时自动解除。
   - 主动找人（Speak-up）在用户未回复期间最多触发 2 次，达到上限后必须等待用户实际回复方可清零计数。
+  - 表情包频控护栏：主回复、群连续接话与群主动插话三路必须统一经过 `apply_meme_delivery_gate`（群聊 `6` 轮 / `300s` / `12%` 概率，私聊 `5` 轮 / `180s` / `15%` 概率），`force_meme` 白名单仅限斗图入图、用户明确索要表情包或暴走情绪触发，`send_meme` 主动调用不得绕过概率门控。
 - 网页及用户提供的图片/表情包 URL 必须经过共享的公网请求检查，重定向不得跳过检查。
 - 合并转发聊天记录 `<type>19</type>` 不得写入全局机器人动态唤醒词缓存；公网 URL 校验拒绝 IPv4-mapped IPv6、NAT64、非 `80/443` 端口及 `r.jina.ai` 默认外传，Office/EPUB 解析前置压缩包安全校验。
 - 保持 UTF-8 和原有换行；不要记录密钥或用户原始私聊内容。
