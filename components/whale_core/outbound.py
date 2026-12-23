@@ -50,6 +50,7 @@ __all__ = [
     "_find_protected_spans",
     "_find_tone_mark_split",
     "_split_outside_protected_spans",
+    "_strip_leaked_tags_and_media_echo",
     "plain_markdown_bullets",
 ]
 
@@ -108,6 +109,49 @@ MEME_TAG_RE = re.compile(r"\[(?:表情|表情包|meme)\s*[:：]\s*([^\]\s]{1,12}
 PAREN_MEME_TAG_RE = re.compile(r"[（(](?:表情|表情包|meme)\s*[:：]\s*([^）)\s]{1,12})\s*[）)]", re.IGNORECASE)
 SPEAK_UP_TAG_RE = re.compile(r"</?speak-up\b[^>]*>", re.IGNORECASE)
 SPEAK_UP_META_ECHO_RE = re.compile(r"[（(]这个块里的内容是你自己心里冒出来的念头[^）)\n]*[）)]\s*")
+
+# Diana v0.9.21 / #2179 / #2183 / #2184 / v0.9.30 outbound leak guards
+_CODE_FENCE_SPLIT_RE = re.compile(r"(```[\s\S]*?```)")
+_BROKEN_STICKER_TAG_RE = re.compile(
+    r"<(?:s\s+sticker\b[^>]*|sticker\b[^>]*|/\s*s(?:_[a-z0-9_]+)?|/\s*sticker)\s*/?>(?:</\s*s\s*>|</\s*sticker\s*>)?|"
+    r"<sticker\b[^>]*>[^<\n]{0,60}</sticker>|"
+    r"<>\s*</\s*s_[a-z0-9_]+\s*>",
+    re.IGNORECASE,
+)
+_LEAKED_AT_TAG_RE = re.compile(
+    r"<at\b[^>]*/>|<at\b[^>]*>[^<\n]{0,40}</at>",
+    re.IGNORECASE,
+)
+_LEAKED_TOOL_PARAM_TAG_RE = re.compile(
+    r"</?(?:queries|query|url|meme|rich|send_meme|web_search|read_webpage)\b[^>]*>",
+    re.IGNORECASE,
+)
+_COPIED_MEDIA_ANNOTATION_LINE_RE = re.compile(
+    r"^\s*(?:【(?:附图/表情包视觉内容|图片视觉内容|系统提醒|对方引用了消息)[^】\n]*】.*|"
+    r"\[(?:发了一张图片(?:[：:][^\]]*)?|发来了一张[^\]]*|表情包[：:][^\]]*|动画表情|分享链接|合并转发[^\]]*|微信语音[^\]]*)\])\s*$"
+)
+
+
+def _strip_leaked_tags_and_media_echo(text: str) -> str:
+    """Strips broken sticker/at/declared-tool-param XML fragments and echoed internal media
+    annotation lines outside fenced code blocks while preserving normal angle brackets (Diana #2179/#2183/#2184).
+    """
+    if not text:
+        return ""
+    parts = _CODE_FENCE_SPLIT_RE.split(text)
+    cleaned_parts: list[str] = []
+    for idx, seg in enumerate(parts):
+        if idx % 2 == 1:
+            # Inside fenced code block: never mutate
+            cleaned_parts.append(seg)
+            continue
+        seg = _BROKEN_STICKER_TAG_RE.sub("", seg)
+        seg = _LEAKED_AT_TAG_RE.sub("", seg)
+        seg = _LEAKED_TOOL_PARAM_TAG_RE.sub("", seg)
+        lines = seg.splitlines()
+        kept_lines = [ln for ln in lines if not _COPIED_MEDIA_ANNOTATION_LINE_RE.match(ln)]
+        cleaned_parts.append("\n".join(kept_lines))
+    return "".join(cleaned_parts).strip()
 
 
 _PROTECTED_OPEN_TO_CLOSE: dict[str, str] = {
@@ -412,6 +456,7 @@ class OutboundMixin:
         recent_bot_texts: Any = None,
     ) -> str:
         raw_no_tag = SPEAK_UP_META_ECHO_RE.sub("", SPEAK_UP_TAG_RE.sub("", text or "")).strip()
+        raw_no_tag = _strip_leaked_tags_and_media_echo(raw_no_tag)
         s = BOT_PREFIX_RE.sub("", raw_no_tag).strip()
         s = ACTION_PAREN_RE.sub("", s)
         s = ACTION_ASTERISK_RE.sub("", s).strip()
@@ -761,6 +806,8 @@ class OutboundMixin:
         sender_name: str,
         user_text: str,
         bubbles: list[str],
+        *,
+        meme_tag: str | None = None,
     ) -> tuple[str, float]:
         """Shared bookkeeping for unprompted group replies (continuation / interjection).
 
@@ -769,16 +816,17 @@ class OutboundMixin:
         """
         self._lru_set(self._last_multi_bubble, session_key, len(bubbles) > 1)
         joined_log = " ".join(bubbles)
+        hist_assistant = f'{joined_log} <sticker name="{meme_tag}"/>'.strip() if meme_tag else joined_log
         now_ts = time.time()
         hist = list(self._histories.get(session_key, []))
         hist.append((now_ts, "user", f"[{sender_name}] {user_text}"))
-        hist.append((now_ts, "assistant", joined_log))
+        hist.append((now_ts, "assistant", hist_assistant))
         self._lru_set(self._histories, session_key, hist[-24:])
         df.append_group_context_line(
             self._group_msg_buffers,
             session_key,
             "__self__",
-            joined_log,
+            hist_assistant[:120],
             sender_name="大肥鱼",
             is_self=True,
             now_ts=now_ts,

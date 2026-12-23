@@ -4,13 +4,13 @@ metadata:
   author: "251231"
   name: whale_persona_plugin
   repository: https://github.com/a251231/whale_persona_plugin
-  version: 0.6.0
+  version: 0.6.1
   description:
-    en_US: DeepSeek Dafeiyu (Whale Girl) v0.6.0 Full Suite — Unified 6-Module Commands + Guided Numeric Menus + Z/E-Axis Memory + Scoped Trigger Memory + Organic Schedule & WeChat 4.2 Native Moments Bridge
-    zh_Hans: DeepSeek 大肥鱼（活人感全家桶 × Diana 全能版 v0.6.0：极简6模块统一指令/60秒引导式数字菜单/Z+E轴演进记忆与精准触发记忆/有机作息与私聊节奏微调/八维心情/24表情包看图+偷图/朋友圈免开窗实时读赞评与原生嵌套回评/好友申请自动通过/双向语音/全平台链接解析/35MB文件+OCR/多曲库点歌）
+    en_US: DeepSeek Dafeiyu (Whale Girl) v0.6.1 Full Suite — 10-Dim Mood & Per-Dim Decay + Prefix-Cache Stable Tools + Outbound Leak Guards + Speaker Impressions + Time-Windowed Group Interject + Unified 6-Module Guided Menus
+    zh_Hans: DeepSeek 大肥鱼（活人感全家桶 × Diana 全能版 v0.6.1：十维情绪分维半衰与小波动累计/极简6模块统一指令与60秒引导式数字菜单/Z+E轴演进记忆与精准触发记忆/发言者一句话印象与群插话时间窗防翻旧账/出站标签与标注防泄漏/查证防空承诺/24表情包看图+偷图/朋友圈免开窗实时读赞评与原生嵌套回评/好友申请自动通过/双向语音/全平台链接解析/35MB文件+OCR/多曲库点歌）
   label:
-    en_US: Whale Girl Persona (Dafeiyu Full Suite v0.6.0)
-    zh_Hans: 🐋 大肥鱼（活人感全家桶 × Diana 全能版 v0.6.0）
+    en_US: Whale Girl Persona (Dafeiyu Full Suite v0.6.1)
+    zh_Hans: 🐋 大肥鱼（活人感全家桶 × Diana 全能版 v0.6.1）
   icon: assets/memes/ganfan.jpg
 spec:
   config:
@@ -46,7 +46,7 @@ spec:
       type: string
       label:
         en_US: DeepSeek Model
-        zh_Hans: 模型名称 (默认 deepseek-flash 即 DeepSeek-V4.1-Flash-1017 原生支持图片识别)
+        zh_Hans: 模型名称 (默认 deepseek-flash 即 DeepSeek-V4.1-Flash-1214 原生支持图片识别)
       default: "deepseek-flash"
       required: false
     - name: target_bot_uuid

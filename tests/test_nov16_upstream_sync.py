@@ -28,7 +28,18 @@ class Nov16UpstreamSyncTests(harness.ListenerHarness):
         dim_keys = [k for k, _ in wl.MOOD_DIMS]
         self.assertEqual(
             dim_keys,
-            ["happy", "calm", "sweet", "heartache", "worry", "sad", "jealous", "angry"],
+            [
+                "happy",
+                "calm",
+                "sweet",
+                "heartache",
+                "worry",
+                "sad",
+                "jealous",
+                "angry",
+                "wronged",
+                "guilt",
+            ],
         )
         self.assertIn("angry", wl.MOOD_FAST_DECAY_DIMS)
         self.assertIn("只对「事」不对「人」", wl.MOOD_JUDGE_SYSTEM)
