@@ -286,6 +286,7 @@ _EXPORTS: dict[str, tuple[str, ...]] = {
         "synthesize_and_send_wcf_voice",
     ),
     "prompts": (
+        "NON_REPEAT_EXACT_WORDS",
         "NON_REPEAT_PREFIXES",
         "is_repeatable_plain_text",
         "check_group_random_repeat",
@@ -336,6 +337,7 @@ _EXPORTS: dict[str, tuple[str, ...]] = {
         "apply_meme_delivery_gate",
         "_find_protected_spans",
         "_find_tone_mark_split",
+        "_has_leaked_dsml",
         "_split_outside_protected_spans",
         "_strip_leaked_tags_and_media_echo",
         "plain_markdown_bullets",

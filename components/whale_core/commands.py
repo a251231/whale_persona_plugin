@@ -1474,12 +1474,16 @@ class CommandMixin:
         raw_source_obj: Any = None,
         *,
         session_key: str,
+        msg_recv_ts: float | None = None,
     ) -> bool:
         settings = self._settings_for(group_id, is_group=True)
         if not settings["enabled"] or not settings["continuation_enabled"] or settings["explicit_only"]:
             return False
         s = (text or "").strip()
         if not s or len(s) > 200 or s.startswith(df.NON_REPEAT_PREFIXES):
+            return False
+        # Bare WeChat built-in emoji reactions (e.g. "[捂脸]", "[旺柴]") alone should not trigger continuation
+        if re.fullmatch(r"(?:\[[^\[\]\s]{1,8}\]\s*)+", s):
             return False
         if self._should_ignore_plugin_command(s):
             return False
@@ -1494,7 +1498,10 @@ class CommandMixin:
         conv = self._group_active_conv.get(session_key)
         if not isinstance(conv, dict):
             return False
-        elapsed = time.time() - float(conv.get("last_bot_ts", 0.0))
+        last_bot_ts = float(conv.get("last_bot_ts", 0.0))
+        if msg_recv_ts is not None and last_bot_ts > 0.0 and float(msg_recv_ts) < last_bot_ts:
+            return False
+        elapsed = time.time() - last_bot_ts
         if elapsed < 0 or elapsed > 180.0:
             return False
         last_speaker = str(conv.get("last_speaker_id", ""))

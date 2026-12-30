@@ -117,11 +117,11 @@ class MemeFrequencyGateTests(unittest.IsolatedAsyncioTestCase):
         )
 
     def test_meme_gate_policy_and_unified_cooldown_rules(self):
-        self.assertEqual(df.get_meme_gate_policy(True), (6, 300, 0.12))
+        self.assertEqual(df.get_meme_gate_policy(True), (5, 300, 0.38))
         self.assertEqual(df.get_meme_gate_policy(False), (5, 180, 0.15))
 
         now = 1_700_000_500
-        # 1) Group: blocked at 200s (< 300s) or 4 turns (< 6)
+        # 1) Group: blocked at 200s (< 300s) or 4 turns (< 5)
         st = {"turnsSinceMeme": 10, "lastMemeAt": now - 200}
         self.assertFalse(df.is_meme_cooldown_ready(st, now_ts=now, is_group=True))
         res = df.apply_meme_delivery_gate(
@@ -130,11 +130,11 @@ class MemeFrequencyGateTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(res)
         self.assertEqual(st["turnsSinceMeme"], 11)
 
-        # 2) Group: passes when >=6 turns, >=300s, rng < 0.12 -> resets counter & timestamp
-        st2 = {"turnsSinceMeme": 5, "lastMemeAt": now - 300}
+        # 2) Group: passes when >=5 turns, >=300s, rng < 0.38 -> resets counter & timestamp
+        st2 = {"turnsSinceMeme": 4, "lastMemeAt": now - 300}
         self.assertTrue(df.is_meme_cooldown_ready(st2, now_ts=now, is_group=True))
         res2 = df.apply_meme_delivery_gate(
-            st2, _TINY_GIF_B64, now_ts=now, is_group=True, meme_enabled=True, rng_val=0.11
+            st2, _TINY_GIF_B64, now_ts=now, is_group=True, meme_enabled=True, rng_val=0.30
         )
         self.assertEqual(res2, _TINY_GIF_B64)
         self.assertEqual(st2["turnsSinceMeme"], 0)
@@ -235,7 +235,7 @@ class MemeFrequencyGateTests(unittest.IsolatedAsyncioTestCase):
             AsyncMock(return_value=(True, "少来这套 [表情: 得意]", "接话", 15)),
         )
 
-        # Cooldown ready, but RNG=0.50 >= 0.12 -> text sends, meme blocked
+        # Cooldown ready, but RNG=0.50 >= 0.38 -> text sends, meme blocked
         with patch.object(random, "random", return_value=0.50):
             ev = _make_event_ctx(
                 launcher_type="group", launcher_id=gid, sender_id="wxid_u2", text="就你会说", query_id="q_c3"

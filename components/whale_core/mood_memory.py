@@ -898,7 +898,7 @@ GROUP_MOOD_JUDGE_SYSTEM = """你是微信群里的「大肥鱼」。下面给你
 2. group_fact：严格按「过了一个星期再看，这条对这个群还有用吗？」判断！只收关于【本群的整体氛围定位、群内共同造的梗/黑话、群友在群里的公开特征或本群规矩】；严禁把大肥鱼自己的设定词记成群梗或群友的 member_tag/member_summary，也不要给群友贴攻击性负面标签；严禁记录个人私密隐私，普通闲聊琐事一律填 ""。
 3. group_event：如果本群这轮聊了很有趣的热门话题或发生了群内值得一提的事，写一句简短群事件；日常普通问答填 ""。
 4. member_tag：如果这轮互动体现出当前说话群友的鲜明群内特点/人设/常聊爱好（如「爱发搞笑表情包」「常聊游戏」「喜欢跟大肥鱼抬杠互怼」「群里夜猫子」），用一个 4~12 字的简短印象标签概括；如果只是普通一句话看不出特点，填 ""。
-5. member_summary（一句话长期印象，Diana #2160）：仅当这轮互动透露出当前说话群友一周后仍值得记住的稳定画像（如所在城市/时差、职业方向、常玩的游戏/爱好、稳定的说话风格），用一句 ≤35 字的客观自然中文概括（如「在上海做后端开发，爱熬夜聊游戏、常跟本鱼互怼」）；严禁编造、严禁写进大肥鱼自己的设定词或一次性琐事；没有新稳定信息一律填 ""。"""
+5. member_summary（一句话长期印象，Diana #2160）：当这轮互动能看出当前说话群友稳定的人物特征或相处画像（如常聊的话题/领域、显著的说话或调侃风格、常玩的游戏/爱好、所在城市或职业方向等，一周后仍有助于熟人感），用一句 ≤35 字的客观自然中文概括（如「常分享行业动态，爱逗大肥鱼互怼、聊天节奏轻松」）；严禁编造、严禁写进大肥鱼自己的设定词或纯一次性琐事；实在看不出稳定特征才填 ""。"""
 
 # Ported 1:1 from Yuuyuko-uu/dsh-fish-memory/lib/生成档案.js
 ARCHIVE_CONSOLIDATE_SYSTEM = """你是长期记忆档案整理员（Yuuyuko-uu/dsh-fish-memory 原版规则）。给你当前积累的关于用户与大肥鱼的记忆条目及近期对话，请将它们去重、合并、重整为结构化的八章节长期档案。
@@ -1040,7 +1040,8 @@ def _add_dedup_fact(facts_list: list[str], new_fact: str, max_len: int = 25) -> 
             if polarity_flipped
             else 0.0
         )
-        if sim >= 0.78 or (polarity_flipped and stripped_sim >= 0.78):
+        is_long_near_dup = len(existing) >= 14 and len(nf) >= 14 and sim >= 0.72
+        if sim >= 0.78 or is_long_near_dup or (polarity_flipped and stripped_sim >= 0.78):
             # Keep the more informative / newer version, and always overwrite on polarity flip
             if polarity_flipped or len(nf) >= len(existing) - 2:
                 facts_list[idx] = nf

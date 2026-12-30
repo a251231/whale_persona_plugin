@@ -56,6 +56,7 @@ __all__ = [
     "SPEAK_UP_TAG_RE",
     "_find_protected_spans",
     "_find_tone_mark_split",
+    "_has_leaked_dsml",
     "_split_outside_protected_spans",
     "_strip_leaked_tags_and_media_echo",
     "apply_meme_delivery_gate",
@@ -69,9 +70,9 @@ MEME_COOLDOWN_TURNS_PRIVATE = 5
 MEME_COOLDOWN_SEC_PRIVATE = 180
 MEME_SEND_PROB_PRIVATE = 0.15
 
-MEME_COOLDOWN_TURNS_GROUP = 6
+MEME_COOLDOWN_TURNS_GROUP = 5
 MEME_COOLDOWN_SEC_GROUP = 300
-MEME_SEND_PROB_GROUP = 0.12
+MEME_SEND_PROB_GROUP = 0.38
 
 
 def get_meme_gate_policy(is_group: bool) -> tuple[int, int, float]:
@@ -211,14 +212,34 @@ _LEAKED_TOOL_PARAM_TAG_RE = re.compile(
     r"</?(?:queries|query|url|meme|rich|send_meme|web_search|read_webpage)\b[^>]*>",
     re.IGNORECASE,
 )
+# DeepSeek V3.2 / V4.1 raw DSML tool-call markup leak guard (handles fullwidth ｜ U+FF5C & ASCII |,
+# including paired blocks and truncated trailing <｜DSML｜function_calls> / <｜｜DSML｜｜ calls> dumps)
+_LEAKED_DSML_BLOCK_RE = re.compile(
+    r"<[｜|]+DSML[｜|]+[^>]*>[\s\S]*?(?:</[｜|]+DSML[｜|]+[^>]*>|$)",
+    re.IGNORECASE,
+)
+_LEAKED_DSML_TAG_RE = re.compile(r"</?[｜|]+DSML[｜|]+[^>]*>", re.IGNORECASE)
 _COPIED_MEDIA_ANNOTATION_LINE_RE = re.compile(
     r"^\s*(?:【(?:附图/表情包视觉内容|图片视觉内容|系统提醒|对方引用了消息)[^】\n]*】.*|"
     r"\[(?:发了一张图片(?:[：:][^\]]*)?|发来了一张[^\]]*|表情包[：:][^\]]*|动画表情|分享链接|合并转发[^\]]*|微信语音[^\]]*)\])\s*$"
 )
 
 
+def _has_leaked_dsml(text: str) -> bool:
+    """Returns True when raw DeepSeek DSML tool-call markup leaked outside fenced code blocks."""
+    if not text or "DSML" not in text.upper():
+        return False
+    parts = _CODE_FENCE_SPLIT_RE.split(text)
+    for idx, seg in enumerate(parts):
+        if idx % 2 == 1:
+            continue
+        if _LEAKED_DSML_TAG_RE.search(seg):
+            return True
+    return False
+
+
 def _strip_leaked_tags_and_media_echo(text: str) -> str:
-    """Strips broken sticker/at/declared-tool-param XML fragments and echoed internal media
+    """Strips broken sticker/at/declared-tool-param/DSML XML fragments and echoed internal media
     annotation lines outside fenced code blocks while preserving normal angle brackets (Diana #2179/#2183/#2184).
     """
     if not text:
@@ -230,6 +251,8 @@ def _strip_leaked_tags_and_media_echo(text: str) -> str:
             # Inside fenced code block: never mutate
             cleaned_parts.append(seg)
             continue
+        seg = _LEAKED_DSML_BLOCK_RE.sub("", seg)
+        seg = _LEAKED_DSML_TAG_RE.sub("", seg)
         seg = _BROKEN_STICKER_TAG_RE.sub("", seg)
         seg = _LEAKED_AT_TAG_RE.sub("", seg)
         seg = _LEAKED_TOOL_PARAM_TAG_RE.sub("", seg)
