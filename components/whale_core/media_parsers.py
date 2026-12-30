@@ -3465,7 +3465,7 @@ class MediaMixin:
                     else:
                         raw_trans = str((resp.json().get("text") or "")).strip()
             except Exception as e:
-                logger.warning("Transcribe voice exception: %s", e)
+                logger.warning("Transcribe voice exception (%s): %s", type(e).__name__, e)
 
             if raw_trans:
                 for tag_m in re.finditer(r"<\|([A-Z_]+)\|>", raw_trans):

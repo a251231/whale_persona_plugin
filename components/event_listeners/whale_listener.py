@@ -1574,13 +1574,18 @@ class WhaleListener(
                             session_key,
                             self._group_direct_wake_seq.get(session_key, 0) + 1,
                         )
+        msg_recv_ts = time.time()
         lock = self._get_session_lock(session_key)
         # 计数包含等待者，不能按 locked() 回收已唤醒但尚未恢复的锁。
         self._session_lock_users[session_key] = self._session_lock_users.get(session_key, 0) + 1
         try:
             async with lock:
                 await self._handle_session_chat(
-                    event_ctx, is_group=is_group, bot_uuid=bot_uuid, session_key=session_key,
+                    event_ctx,
+                    is_group=is_group,
+                    bot_uuid=bot_uuid,
+                    session_key=session_key,
+                    msg_recv_ts=msg_recv_ts,
                 )
         finally:
             self._session_lock_users[session_key] -= 1
@@ -1589,7 +1594,13 @@ class WhaleListener(
                 self._session_locks.pop(session_key, None)
 
     async def _handle_session_chat(
-        self, event_ctx: context.EventContext, *, is_group: bool, bot_uuid: str, session_key: str,
+        self,
+        event_ctx: context.EventContext,
+        *,
+        is_group: bool,
+        bot_uuid: str,
+        session_key: str,
+        msg_recv_ts: float | None = None,
     ) -> None:
         msg_chain = getattr(event_ctx.event, "message_chain", None)
         ev_obj = event_ctx.event
@@ -1823,7 +1834,13 @@ class WhaleListener(
                 and (
                     is_bot_fwd
                     or self._should_check_active_continuation(
-                        launcher_id, sender_id, msg_chain, fwd_title, ev_raw_obj, session_key=session_key
+                        launcher_id,
+                        sender_id,
+                        msg_chain,
+                        fwd_title,
+                        ev_raw_obj,
+                        session_key=session_key,
+                        msg_recv_ts=msg_recv_ts,
                     )
                 )
             )
@@ -1832,7 +1849,10 @@ class WhaleListener(
                 or is_quoting_bot
                 or (is_fwd_woken and not settings["explicit_only"])
             )
-            is_shared_card_or_file = df.has_supported_media_link_or_card(raw_text)
+            # In group chats, unsolicited file uploads (e.g. .mp4 / docs without @) stay silent;
+            # only links/cards or explicitly woken files enter processing.
+            is_group_file = df.is_incoming_wechat_file(raw_text)
+            is_shared_card_or_file = (not is_group_file) and df.has_supported_media_link_or_card(raw_text)
             is_group_voice = self._is_incoming_voice(raw_text)
             if settings["explicit_only"] and not is_woken and not is_group_voice:
                 df.append_group_context_line(
@@ -1849,6 +1869,18 @@ class WhaleListener(
                 and (time.time() - float(conv_peek.get("last_bot_ts", 0.0) or 0.0)) <= 15.0
             )
             if not is_woken and not is_shared_card_or_file and not is_group_voice:
+                if is_group_file:
+                    # Silently cache readable group documents for follow-up `@大肥鱼 总结刚才的文件` queries,
+                    # without interrupting the group chat (and never replying to unsupported binaries like .mp4).
+                    if settings["enabled"]:
+                        file_api_key = self._get_config_str("deepseek_api_key", DEFAULT_API_KEY)
+                        file_base_url = self._get_config_str("deepseek_base_url", DEFAULT_BASE_URL).rstrip("/")
+                        fname, ftext = await self._call_parse_wechat_file_xml(
+                            raw_text, api_key=file_api_key, base_url=file_base_url
+                        )
+                        if ftext:
+                            self._store_user_doc(doc_key, fname, ftext)
+                    return
                 if (incoming_img_b64 and not is_recent_same_speaker_img) or fwd_title or fwd_des:
                     return
                 if not settings["enabled"]:
@@ -1857,7 +1889,13 @@ class WhaleListener(
                 # Active Conversation Window: recognize multi-turn follow-ups & group discussion about Dafeiyu without requiring @
                 cont_probe_text = "看看这张图" if is_recent_same_speaker_img else effective_text
                 if self._should_check_active_continuation(
-                    launcher_id, sender_id, msg_chain, cont_probe_text, ev_raw_obj, session_key=session_key
+                    launcher_id,
+                    sender_id,
+                    msg_chain,
+                    cont_probe_text,
+                    ev_raw_obj,
+                    session_key=session_key,
+                    msg_recv_ts=msg_recv_ts,
                 ):
                     if not is_recent_same_speaker_img:
                         df.append_group_context_line(
@@ -2213,6 +2251,7 @@ class WhaleListener(
         )
         parsed_link_card: str | None = None
         parsed_link_img_b64: str | None = None
+        is_wechat_share_card: bool = False
         hist_user_text: str = ""
         just_cached_doc_this_turn: bool = False
 
@@ -2291,7 +2330,17 @@ class WhaleListener(
                 )
                 hist_user_text = f"[发送了文件《{fname}》]"
             else:
-                await self._reply(event_ctx, f"收到文件《{fname}》啦，但这会儿文件还在下载或者格式受限没能提取出文字，你可以直接把里面的关键段落发出来给我看")
+                if is_group:
+                    await self._reply_group_no_at(
+                        event_ctx,
+                        launcher_id,
+                        f"这个文件《{fname}》格式我读不了或者还没下完，把想看的关键段落直接贴给我呗",
+                    )
+                else:
+                    await self._reply(
+                        event_ctx,
+                        f"收到文件《{fname}》啦，但这会儿文件还在下载或者格式受限没能提取出文字，你可以直接把里面的关键段落发出来给我看",
+                    )
                 return
         elif fwd_title or fwd_des:
             if is_bot_fwd:
@@ -2309,8 +2358,14 @@ class WhaleListener(
             hist_user_text = f"[合并转发《{fwd_title}》] {fwd_des[:100]}"
         else:
             # Check if message contains a WeChat MP / Bilibili / X(Twitter) / YouTube / Xiaohongshu / Douyin link or WeChat shared card
+            is_wechat_share_card = bool(
+                ("<appmsg" in raw_text or raw_text.lstrip().startswith("<?xml"))
+                and "<type>5</type>" in raw_text
+            )
             parsed_link_card, parsed_link_img_b64 = await df.extract_and_parse_link(raw_text)
             if parsed_link_card:
+                if is_wechat_share_card:
+                    parsed_link_img_b64 = None
                 first_card_line = parsed_link_card.splitlines()[0].strip() if parsed_link_card else "分享链接"
                 if "【微信公众号推文】" in parsed_link_card or len(parsed_link_card) > 360:
                     doc_title = re.sub(r"^[^\w\u4e00-\u9fa5]*【[^】]+】", "", first_card_line).strip() or "分享文章"
@@ -2934,8 +2989,9 @@ class WhaleListener(
                         out = "未知工具"
                     return out, meta
 
-                # Up to 2 tool-calling hops; execute up to 3 tool calls per hop in parallel via asyncio.gather
-                for hop in range(2):
+                # Up to 5 tool-calling hops; execute up to 3 tool calls per hop in parallel via asyncio.gather
+                max_tool_hops = 5
+                for hop in range(max_tool_hops):
                     choice_msg = data.get("choices", [{}])[0].get("message", {}) or {}
                     hop_tool_calls = choice_msg.get("tool_calls") or []
                     if not hop_tool_calls:
@@ -3017,13 +3073,21 @@ class WhaleListener(
                         )
                         messages[-1]["content"] = messages[-1]["content"][:3200] + interim_reminder
 
+                    is_final_tool_hop = hop >= max_tool_hops - 1
+                    if is_final_tool_hop and messages and messages[-1].get("role") == "tool":
+                        final_hop_reminder = (
+                            "\n\n【系统提醒：本轮工具调用次数已达上限，严禁再尝试调用任何工具或输出任何 <｜DSML｜...> 标记！"
+                            "请直接基于上面已经查到的结果，用自然中文完整回答用户问题；尚未查全的部分如实说明即可。】"
+                        )
+                        messages[-1]["content"] = messages[-1]["content"][:3200] + final_hop_reminder
+
                     next_payload: dict[str, Any] = {
                         "model": model,
                         "messages": messages,
                         "temperature": 0.78,
                         "max_tokens": 800,
                     }
-                    if hop == 0 and chat_tools:
+                    if not is_final_tool_hop and chat_tools:
                         next_payload["tools"] = chat_tools
                         next_payload["tool_choice"] = "auto"
                     resp2 = await client.post(
@@ -3109,6 +3173,11 @@ class WhaleListener(
                                         "content": str(tool_out or "")[:3500],
                                     }
                                 )
+                            if messages and messages[-1].get("role") == "tool":
+                                messages[-1]["content"] = (
+                                    messages[-1]["content"][:3200]
+                                    + "\n\n【系统提醒：请直接基于工具结果用自然中文回复，严禁输出任何 <｜DSML｜...> 工具标记。】"
+                                )
                             final_resp = await client.post(
                                 f"{base_url}/chat/completions",
                                 headers={
@@ -3138,13 +3207,69 @@ class WhaleListener(
                 if not raw_reply and not voice_sent_in_tool and not pushed_interim_texts and last_raw_interim:
                     raw_reply = last_raw_interim
 
+                # Guard against DeepSeek raw DSML tool-call markup leaking into content (e.g. `<｜DSML｜function_calls>`):
+                # strip DSML first; if no substantive text remains, perform 1 clean no-tools recovery completion.
+                if df._has_leaked_dsml(raw_reply):
+                    logger.warning("Detected leaked DSML tool markup in model reply; stripping/recovering")
+                    stripped_dsml = df._strip_leaked_tags_and_media_echo(raw_reply)
+                    if len(stripped_dsml) >= 4:
+                        raw_reply = stripped_dsml
+                    else:
+                        dsml_recovery_msgs = list(messages)
+                        dsml_recovery_msgs.append(
+                            {
+                                "role": "user",
+                                "content": (
+                                    "（系统提醒：你刚才输出了原始工具调用标记，但当前不再执行工具调用。"
+                                    "请立刻直接用自然中文根据已经查到的信息或已知内容完整回答用户，"
+                                    "没查全的部分如实说明即可，严禁输出任何 <｜DSML｜...> 或 XML 标记！）"
+                                ),
+                            }
+                        )
+                        try:
+                            rec_resp = await client.post(
+                                f"{base_url}/chat/completions",
+                                headers={
+                                    "Authorization": f"Bearer {api_key}",
+                                    "Content-Type": "application/json",
+                                },
+                                json={
+                                    "model": model,
+                                    "messages": dsml_recovery_msgs,
+                                    "temperature": 0.65,
+                                    "max_tokens": 800,
+                                },
+                            )
+                            if rec_resp.status_code == 200:
+                                rec_data = rec_resp.json()
+                                await self._record_tokens_safe(
+                                    int((rec_data.get("usage") or {}).get("total_tokens", 0))
+                                )
+                                rec_txt = str(
+                                    (rec_data.get("choices", [{}])[0].get("message", {}) or {}).get("content") or ""
+                                ).strip()
+                                raw_reply = df._strip_leaked_tags_and_media_echo(rec_txt)
+                            else:
+                                raw_reply = ""
+                        except Exception as exc_rec:
+                            logger.warning(
+                                "DSML recovery completion failed (%s): %s", type(exc_rec).__name__, exc_rec
+                            )
+                            raw_reply = ""
+                        if not raw_reply and (
+                            not is_group
+                            or self._is_group_woken(msg_chain, effective_text, ev_raw_obj)
+                            or is_quoting_bot
+                        ):
+                            raw_reply = "刚查得太猛脑瓜卡壳了一下，你把问题拆短点再问我一遍呗"
+
                 cleaned_reply = self._clean_reply(
                     raw_reply, user_text=effective_text, recent_bot_texts=recent_bot_texts
                 )
                 reply_text, meme_tag, meme_b64 = self._extract_text_and_meme(cleaned_reply)
                 if tool_meme_b64 and not meme_b64:
                     meme_tag, meme_b64 = tool_meme_tag, tool_meme_b64
-                if is_group and not parsed_link_card:
+                if is_group and (not parsed_link_card or is_wechat_share_card):
                     reply_text = df.strip_redundant_speaker_name(reply_text, sender_name)
 
                 # Diana Feature 3: Steal incoming sticker and mix stolen stickers when replying
@@ -3174,7 +3299,7 @@ class WhaleListener(
                 )
         except Exception as exc:
             logger.warning("Whale persona DeepSeek API call failed: %s", exc)
-            if parsed_link_card:
+            if parsed_link_card and not is_wechat_share_card:
                 await self._reply(event_ctx, parsed_link_card, parsed_link_img_b64)
             elif not is_group or self._is_group_woken(msg_chain, effective_text, ev_raw_obj) or is_quoting_bot:
                 now_err = time.time()
@@ -3199,13 +3324,18 @@ class WhaleListener(
             return
 
         if parsed_link_card:
-            reply_text_clean = reply_text.replace("||", " ")
-            reply_text = f"{parsed_link_card}\n━━━━━━━━━━━━━━\n🐟 大肥鱼：{reply_text_clean}" if reply_text_clean else parsed_link_card
+            if is_wechat_share_card:
+                # Native WeChat <type>5</type> share card already renders title/summary/link in chat;
+                # send Dafeiyu's live comment directly without repeating the card block or `🐟 大肥鱼：` prefix.
+                reply_text = reply_text.strip()
+            else:
+                reply_text_clean = reply_text.replace("||", " ")
+                reply_text = f"{parsed_link_card}\n━━━━━━━━━━━━━━\n🐟 大肥鱼：{reply_text_clean}" if reply_text_clean else parsed_link_card
 
         if not reply_text and not meme_b64 and not parsed_link_img_b64 and not voice_sent_in_tool and not pushed_interim_texts:
             return
 
-        allow_split = not (parsed_link_card or is_file_in or used_any_tools)
+        allow_split = not ((parsed_link_card and not is_wechat_share_card) or is_file_in or used_any_tools)
         was_multi = self._last_multi_bubble.get(session_key, False)
         bubbles = self._split_reply_bubbles(
             reply_text, allow_split=allow_split, last_was_multi=was_multi
